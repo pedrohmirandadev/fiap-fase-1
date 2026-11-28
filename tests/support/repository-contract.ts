@@ -71,6 +71,8 @@ export function registerRepositoryContract(label: string, withEnvironment: WithE
     it('veículos: relacionamentos, placa única, atualização e exclusão', () => withEnvironment(async e => {
       const { customer, vehicle } = await seedRepositoryFixture(e), r = e.repositories.vehicles;
       expect(await r.findById(99999)).toBeUndefined();
+      expect(await r.findByPlate('ZZZ9Z99')).toBeUndefined();
+      expect(await r.findByPlate(vehicle.plate.value)).toEqual(vehicle);
       expect(await r.findAll()).toEqual([vehicle]);
       const other = await r.save(Vehicle.create({ customerId: customer.id!, plate: 'XYZ8J77', brand: 'Fiat', model: 'Uno', year: 2000 }));
       expect((await r.findAll()).map(v => v.id)).toEqual([vehicle.id, other.id]);
@@ -212,6 +214,29 @@ export function registerRepositoryContract(label: string, withEnvironment: WithE
       expect(metrics.completed_orders).toBe(1);
       expect(metrics.average_minutes).toBe('15.00');
       expect(await q.list(WorkOrderStatus.Finished, 1, 0)).toHaveLength(1);
+    }));
+
+    it('consultas: fila ativa prioriza status, mostra as mais antigas primeiro e oculta encerradas sem apagá-las', () => withEnvironment(async e => {
+      const { order, customer, vehicle, service } = await seedRepositoryFixture(e), r = e.repositories.workOrders, q = e.workOrderQueries;
+      const open = (complaint: string) => r.save(WorkOrder.create(customer.id!, vehicle.id!, complaint,
+        [new WorkOrderItem(undefined, ItemKind.Service, service.id!, service.name, new Quantity(1), service.price)]));
+      const newerReceived = await open('Recebida mais recente');
+      const diagnosis = await r.save((await open('Em diagnóstico')).startDiagnosis());
+      const awaitingDraft = await open('Aguardando aprovação');
+      const awaiting = await r.save(awaitingDraft.startDiagnosis().submitQuote());
+      const runningDraft = await open('Em execução');
+      const running = await r.save(runningDraft.startDiagnosis().submitQuote().approveQuote(runningDraft.quoteVersion));
+      const finishedDraft = await open('Finalizada');
+      const finished = await r.save(finishedDraft.startDiagnosis().submitQuote().approveQuote(finishedDraft.quoteVersion).finishRepair());
+      const deliveredDraft = await open('Entregue');
+      const delivered = await r.save(deliveredDraft.startDiagnosis().submitQuote().approveQuote(deliveredDraft.quoteVersion).finishRepair().recordDelivery());
+      const queue = await q.list();
+      expect(queue.map(row => row.id)).toEqual([running.id, awaiting.id, diagnosis.id, order.id, newerReceived.id]);
+      expect(queue.map(row => row.status)).toEqual([WorkOrderStatus.InProgress, WorkOrderStatus.AwaitingApproval, WorkOrderStatus.Diagnosis, WorkOrderStatus.Received, WorkOrderStatus.Received]);
+      expect((await q.list(undefined, 2, 1)).map(row => row.id)).toEqual([awaiting.id, diagnosis.id]);
+      expect((await q.list(WorkOrderStatus.Received)).map(row => row.id)).toEqual([order.id, newerReceived.id]);
+      expect((await q.list(WorkOrderStatus.Delivered)).map(row => row.id)).toEqual([delivered.id]);
+      expect((await r.findById(finished.id!))?.status).toBe(WorkOrderStatus.Finished);
     }));
 
     it('unidade de trabalho: rollback inclui entidades, estoque, movimentos e eventos', () => withEnvironment(async e => {

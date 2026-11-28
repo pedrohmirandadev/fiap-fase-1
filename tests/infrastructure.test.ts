@@ -73,7 +73,7 @@ describe('Mocks e fábricas de todos os módulos', () => {
       expect(fn.getMockName()).toContain(`.${name}`);
       count++;
     }
-    expect(count).toBe(29);
+    expect(count).toBe(30);
   });
   it('clear mantém configuração, reset restaura padrões e ambientes não compartilham chamadas', async () => {
     const first = createMockEnvironment(), second = createMockEnvironment();

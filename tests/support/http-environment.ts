@@ -4,14 +4,28 @@ import { createUseCases } from '../../src/composition';
 import { createInMemoryEnvironment } from '../../src/infrastructure/in-memory/context';
 import { createEntityFactories, FIXTURE_ADMIN_PASSWORD } from '../factories';
 import { TEST_JWT_SECRET } from './test-secrets';
+import type { Mailer } from '../../src/application/mailer';
+import { EventDispatchingUnitOfWork } from '../../src/application/domain-event-dispatcher';
+import { NotifyCustomerOnStatusChange } from '../../src/application/use-cases/work-order/notify-customer-on-status-change';
 
-export async function createHttpEnvironment() {
+export interface HttpEnvironmentOptions {
+  /** Ativa o webhook de decisão de orçamento com este token. */
+  quoteWebhookToken?: string;
+  /** Quando informado, notificações de status são entregues a este mailer após cada commit. */
+  mailer?: Mailer;
+}
+
+export async function createHttpEnvironment(options: HttpEnvironmentOptions = {}) {
   const env = createInMemoryEnvironment();
   const factories = createEntityFactories();
   const admin = factories.adminUser();
   env.store.addAdminUser(admin);
-  const app = createApp({ useCases: createUseCases(env.repositories, env.unitOfWork, env.workOrderQueries),
-    checkDatabase: async () => {}, jwtSecret: TEST_JWT_SECRET, corsOrigin: 'http://client.test' });
+  const unitOfWork = options.mailer
+    ? new EventDispatchingUnitOfWork(env.unitOfWork, [new NotifyCustomerOnStatusChange(env.repositories, options.mailer, 'http://api.test')])
+    : env.unitOfWork;
+  const app = createApp({ useCases: createUseCases(env.repositories, unitOfWork, env.workOrderQueries),
+    checkDatabase: async () => {}, jwtSecret: TEST_JWT_SECRET, corsOrigin: 'http://client.test',
+    ...(options.quoteWebhookToken ? { quoteWebhookToken: options.quoteWebhookToken } : {}) });
   async function request(method: string, path: string, body?: unknown, token?: string) {
     return app.handle(new Request(`http://localhost${path}`, { method,
       headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },

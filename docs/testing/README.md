@@ -2,6 +2,15 @@
 
 O arquivo [GitHub Actions](ci.md) descreve a pipeline completa e os checks exigidos.
 
+## Testes da Fase 2
+
+| Arquivo | Fluxo crítico coberto |
+| --- | --- |
+| `tests/work-order-opening.test.ts` | Abertura de OS com dados do cliente e do veículo, reaproveitamento por CPF/placa, combinações inválidas sem gravação parcial, consulta de status e ordem da fila |
+| `tests/notifications.test.ts` | E-mail a cada mudança de status, entrega somente após commit, falha de SMTP sem desfazer a OS, template e adaptadores SMTP/console |
+| `tests/phase2-routes.test.ts` | Rotas HTTP de abertura, status (admin e público), fila, webhook com token (401/422/503/409/404), liveness e JSON malformado (400) |
+| `tests/support/repository-contract.ts` | Fila ativa ordenada por prioridade e antiguidade, sem OS encerradas, no adaptador em memória e no PostgreSQL real; busca de veículo por placa |
+
 ## Comandos
 
 Execute os comandos na raiz do projeto. Os comandos nativos precisam de `bun install`; o runner do Compose instala as dependências ao construir a imagem.
@@ -9,10 +18,10 @@ Execute os comandos na raiz do projeto. Os comandos nativos precisam de `bun ins
 | Comando | Escopo | PostgreSQL necessário? |
 | --- | --- | --- |
 | `bun run test` | Suíte completa, incluindo todas as integrações | Sim |
-| `bun run test:unit` | Domínio, casos de uso, DAO, metadados, mocks e fábricas | Não |
-| `bun run test:controllers` | Aplicação Elysia real, requisições HTTP em processo e JWT real | Não |
+| `bun run test:unit` | Domínio, casos de uso, DAO, metadados, mocks, fábricas, despacho de eventos e notificações por e-mail | Não |
+| `bun run test:controllers` | Aplicação Elysia real, requisições HTTP em processo, JWT real e rotas da Fase 2 (abertura de OS, status, fila, webhook) | Não |
 | `bun run test:repositories` | Contratos dos sete repositórios em memória, consultas, eventos e transações | Não |
-| `bun run test:memory` | Contratos acima, cascata e fluxos dos casos de uso em memória | Não |
+| `bun run test:memory` | Contratos acima, cascata, fluxos dos casos de uso, abertura de OS com cliente/veículo e fila priorizada em memória | Não |
 | `bun run test:integration` | Contratos PostgreSQL, cascata, migrações e API por HTTP real | Sim |
 | `bun run test:coverage` | Suíte completa com integração obrigatória e limiar de cobertura | Sim |
 | `docker compose -p oficina-tests --profile test run --build --rm test-runner` | Suíte completa com cobertura; o Compose prepara um PostgreSQL isolado | Não precisa de banco no host |

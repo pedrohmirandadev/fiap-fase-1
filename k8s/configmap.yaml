@@ -1,0 +1,22 @@
+# Configuração não sensível da API. Valores sensíveis ficam em secret.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: config
+  name: oficina-api-config
+data:
+  NODE_ENV: production
+  HOST: 0.0.0.0
+  PORT: "3000"
+  # Banco provisionado pelo Terraform (StatefulSet + Service "postgres" no mesmo namespace).
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  CORS_ORIGIN: http://localhost:5173
+  PUBLIC_API_URL: http://localhost:30080
+  ADMIN_EMAIL: admin@oficina.local
+  # SMTP local (Mailpit). Em produção, aponte para o provedor real e use SMTP_USER/SMTP_PASSWORD do Secret.
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_SECURE: "false"
+  MAIL_FROM: Oficina <no-reply@oficina.local>

@@ -7,6 +7,7 @@ type Row = { id: number; customer_id: number; plate: string; brand: string; mode
 const map = (row: Row) => new Vehicle(row.id, row.customer_id, new VehiclePlate(row.plate), row.brand, row.model, row.year);
 export class PgVehicleRepository extends PostgresDao implements VehicleRepository {
   async findById(id: number) { const row = await this.first<Row>('SELECT * FROM vehicles WHERE id = $1', [id]); return row && map(row); }
+  async findByPlate(plate: string) { const row = await this.first<Row>('SELECT * FROM vehicles WHERE plate = $1', [plate]); return row && map(row); }
   async findAll() { return (await this.rows<Row>('SELECT * FROM vehicles ORDER BY id')).map(map); }
   async save(vehicle: Vehicle) {
     const row = vehicle.id === undefined

@@ -33,6 +33,7 @@ import { ListWorkOrders } from './application/use-cases/work-order/list-work-ord
 import { TrackWorkOrder } from './application/use-cases/work-order/track-work-order';
 import { GetWorkOrderHistory } from './application/use-cases/work-order/get-work-order-history';
 import { GetAverageExecutionTime } from './application/use-cases/work-order/get-average-execution-time';
+import { GetWorkOrderStatus } from './application/use-cases/work-order/get-work-order-status';
 import { AuthenticateAdmin } from './application/use-cases/authenticate-admin';
 
 export function createUseCases(context: RepositoryContext, unitOfWork: UnitOfWork, workOrderQueries: WorkOrderQueries) {
@@ -42,7 +43,7 @@ export function createUseCases(context: RepositoryContext, unitOfWork: UnitOfWor
     services: { create: new CreateService(context.services), get: new GetService(context.services), list: new ListServices(context.services), update: new UpdateService(context.services), deactivate: new DeactivateService(context.services) },
     parts: { create: new CreatePart(context.parts), get: new GetPart(context.parts), list: new ListParts(context.parts), update: new UpdatePart(context.parts), deactivate: new DeactivatePart(context.parts), adjustStock: new AdjustStock(unitOfWork), movements: new ListPartMovements(context.parts) },
     workshops: { create: new CreateWorkshop(context.workshops), get: new GetWorkshop(context.workshops) },
-    workOrders: { create: new CreateWorkOrder(unitOfWork), addItem: new ProposeAdditionalRepair(unitOfWork), decide: new DecideQuote(unitOfWork), changeStatus: new ChangeWorkOrderStatus(unitOfWork), get: new GetWorkOrder(workOrderQueries), list: new ListWorkOrders(workOrderQueries), track: new TrackWorkOrder(workOrderQueries), history: new GetWorkOrderHistory(context.workOrders, workOrderQueries), average: new GetAverageExecutionTime(workOrderQueries) },
+    workOrders: { create: new CreateWorkOrder(unitOfWork), addItem: new ProposeAdditionalRepair(unitOfWork), decide: new DecideQuote(unitOfWork), changeStatus: new ChangeWorkOrderStatus(unitOfWork), get: new GetWorkOrder(workOrderQueries), list: new ListWorkOrders(workOrderQueries), track: new TrackWorkOrder(workOrderQueries), status: new GetWorkOrderStatus(context.workOrders), history: new GetWorkOrderHistory(context.workOrders, workOrderQueries), average: new GetAverageExecutionTime(workOrderQueries) },
     authenticate: new AuthenticateAdmin(context.users)
   };
 }

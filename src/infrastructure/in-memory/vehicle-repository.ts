@@ -7,6 +7,7 @@ import { cascadeDeleteVehicle } from './cascade-deletion';
 export class InMemoryVehicleRepository implements VehicleRepository {
   constructor(private readonly session: StateSession) {}
   async findById(id: number) { return this.session.state.vehicles.get(id); }
+  async findByPlate(plate: string) { return [...this.session.state.vehicles.values()].find(vehicle => vehicle.plate.value === plate); }
   async findAll() { return [...this.session.state.vehicles.values()].sort((a, b) => a.id! - b.id!); }
   async save(vehicle: Vehicle) {
     const state = this.session.state;

@@ -1,0 +1,402 @@
+# Pipeline única de CI/CD:
+#   build -> testes + cobertura -> SonarQube -> Quality Gate
+#   -> imagem Docker -> Terraform (cluster Kubernetes + PostgreSQL) -> manifestos k8s -> smoke test
+# O deploy usa um cluster kind efêmero criado pelo Terraform no próprio runner e destruído ao final.
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      load_test:
+        description: 'Executar teste de carga e registrar o autoescalonamento (HPA)'
+        type: boolean
+        default: false
+      keep_minutes:
+        description: 'Minutos para manter o ambiente após o deploy (0 destrói imediatamente)'
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: '1.3.8'
+  TERRAFORM_VERSION: '1.17.2'
+  IMAGE_NAME: oficina-api
+
+jobs:
+  build:
+    name: Build da aplicação
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Instalar Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Instalar dependências pelo lockfile
+        run: bun install --frozen-lockfile
+
+      - name: Verificar tipos
+        run: bun run typecheck
+
+      - name: Gerar bundle de produção
+        run: bun build ./src/index.ts --target=bun --outdir=dist --sourcemap=linked
+
+      - name: Validar manifestos Kubernetes
+        run: |
+          kubectl kustomize k8s > /dev/null
+          kubectl kustomize k8s/load-test > /dev/null
+
+      - name: Preservar bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: app-bundle
+          path: dist/
+          retention-days: 7
+
+  tests:
+    name: Testes e cobertura
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Instalar Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Instalar dependências pelo lockfile
+        run: bun install --frozen-lockfile
+
+      - name: Verificar tipos
+        run: bun run typecheck
+
+      - name: Verificar mocks gerados
+        run: bun run mocks:check
+
+      - name: Verificar o validador de cobertura
+        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+
+      - name: Executar todos os testes com PostgreSQL e cobertura
+        run: |
+          mkdir -p coverage
+          bun run test:coverage --reporter=junit --reporter-outfile=coverage/junit.xml
+
+      - name: Exigir cobertura acima de 90% e nenhum teste pulado
+        run: python3 scripts/ci/check_coverage.py
+
+      - name: Preservar evidências de testes
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: test-reports
+          path: coverage/
+          if-no-files-found: warn
+          retention-days: 14
+
+  sonarqube:
+    name: SonarQube
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: oficina-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SONAR_HOST_URL: http://localhost:9000
+      COMPOSE_FILE: docker-compose.yml:.github/sonar-ci.compose.yml
+      SONAR_CI_BOOTSTRAP: 'true'
+    steps:
+      - name: Checkout com histórico completo
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Instalar dependências para a análise TypeScript
+        run: bun install --frozen-lockfile
+
+      - name: Recuperar cobertura dos testes
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: test-reports
+          path: coverage
+
+      # Use distinct generated credentials for the ephemeral SonarQube Compose stack.
+      - name: Gerar ambiente temporário do Compose
+        run: |
+          set -euo pipefail
+          umask 077
+          postgres_password="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+          admin_password="$(openssl rand -hex 32)"
+          sonar_db_password="$(openssl rand -hex 32)"
+          printf '::add-mask::%s\n' "$postgres_password" "$jwt_secret" "$admin_password" "$sonar_db_password"
+          env_file="$RUNNER_TEMP/sonar-compose.env"
+          temp_file="$env_file.tmp"
+          {
+            printf 'POSTGRES_DB=oficina_ci\n'
+            printf 'POSTGRES_USER=oficina_ci\n'
+            printf 'POSTGRES_PASSWORD=%s\n' "$postgres_password"
+            printf 'JWT_SECRET=%s\n' "$jwt_secret"
+            printf 'ADMIN_EMAIL=ci@example.invalid\n'
+            printf 'ADMIN_PASSWORD=%s\n' "$admin_password"
+            printf 'SONAR_DB_PASSWORD=%s\n' "$sonar_db_password"
+          } > "$temp_file"
+          mv "$temp_file" "$env_file"
+
+      - name: Validar configuração do Compose para o SonarQube
+        run: docker compose --env-file "$RUNNER_TEMP/sonar-compose.env" config --quiet
+
+      - name: Preparar o host e iniciar o SonarQube da main
+        run: |
+          sudo sysctl -w vm.max_map_count=524288
+          sudo sysctl -w fs.file-max=131072
+          docker compose --env-file "$RUNNER_TEMP/sonar-compose.env" --profile sonar up -d sonarqube
+
+      - name: Criar credenciais temporárias, projeto e Quality Gate
+        run: python3 scripts/ci/bootstrap_sonar.py
+
+      - name: Analisar código e aguardar o Quality Gate
+        run: |
+          docker compose --env-file "$RUNNER_TEMP/sonar-compose.env" --profile sonar run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env SONAR_USER_HOME=/tmp/sonar-cache \
+            sonar-scanner \
+            -Dsonar.working.directory=/usr/src/.scannerwork \
+            -Dsonar.qualitygate.wait=true \
+            -Dsonar.qualitygate.timeout=600
+
+      - name: Salvar logs do SonarQube
+        if: ${{ always() }}
+        run: |
+          mkdir -p sonar-reports
+          : > sonar-reports/services.log
+          if [ -f "$RUNNER_TEMP/sonar-compose.env" ]; then
+            docker compose --env-file "$RUNNER_TEMP/sonar-compose.env" --profile sonar logs --no-color sonarqube sonar-db > sonar-reports/services.log 2>&1 || true
+          fi
+          if [ -f .scannerwork/report-task.txt ]; then
+            cp .scannerwork/report-task.txt sonar-reports/
+          fi
+
+      - name: Exportar Quality Gate, métricas e achados
+        if: ${{ always() }}
+        run: python3 scripts/ci/export_sonar.py
+
+      - name: Preservar evidências do SonarQube
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: sonar-reports
+          path: sonar-reports/
+          retention-days: 14
+
+      - name: Encerrar serviços e remover volumes temporários
+        if: ${{ always() }}
+        run: |
+          status=0
+          env_file="$RUNNER_TEMP/sonar-compose.env"
+          if [ -f "$env_file" ]; then
+            docker compose --env-file "$env_file" --profile sonar down --volumes --remove-orphans || status=$?
+          fi
+          rm -f "$env_file" "$env_file.tmp"
+          exit "$status"
+
+  quality-gate:
+    name: Quality Gate
+    needs: [tests, sonarqube]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Exigir sucesso de todos os checks
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+          SONAR_RESULT: ${{ needs.sonarqube.result }}
+        run: |
+          if [ "$TESTS_RESULT" != success ] || [ "$SONAR_RESULT" != success ]; then
+            echo 'Testes, cobertura ou SonarQube não foram aprovados.'
+            exit 1
+          fi
+          echo 'Testes, cobertura e Quality Gate do SonarQube aprovados.'
+
+  docker-image:
+    name: Imagem Docker
+    needs: [build, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Construir imagem de runtime
+        run: docker build --target runtime --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t "${IMAGE_NAME}:${GITHUB_SHA}" .
+
+      - name: Verificar que a imagem inicia como usuário não root
+        run: test "$(docker run --rm --entrypoint id "${IMAGE_NAME}:${GITHUB_SHA}" -u)" != 0
+
+      - name: Exportar imagem para o deploy
+        run: docker save "${IMAGE_NAME}:${GITHUB_SHA}" | gzip > oficina-api.tar.gz
+
+      - name: Preservar imagem
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: docker-image
+          path: oficina-api.tar.gz
+          retention-days: 1
+
+      - name: Publicar no GitHub Container Registry
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "$GITHUB_SHA" latest; do
+            docker tag "${IMAGE_NAME}:${GITHUB_SHA}" "${repository}:${tag}"
+            docker push "${repository}:${tag}"
+          done
+          echo "Imagem publicada: \`${repository}:${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy no Kubernetes
+    needs: [docker-image, quality-gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Instalar Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Recuperar imagem Docker
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: docker-image
+
+      - name: Carregar imagem no Docker do runner
+        run: gunzip -c oficina-api.tar.gz | docker load
+
+      - name: Validar Terraform
+        run: |
+          terraform -chdir=infra fmt -check -recursive
+          terraform -chdir=infra init
+          terraform -chdir=infra validate
+
+      - name: Provisionar cluster Kubernetes, metrics-server e banco de dados (Terraform)
+        run: |
+          terraform -chdir=infra apply -auto-approve
+          echo "KUBECONFIG=$(terraform -chdir=infra output -raw kubeconfig_path)" >> "$GITHUB_ENV"
+
+      - name: Gerar Secret da aplicação com valores aleatórios
+        run: |
+          set -euo pipefail
+          jwt_secret="$(openssl rand -hex 32)"
+          admin_password="$(openssl rand -hex 16)"
+          webhook_token="$(openssl rand -hex 24)"
+          printf '::add-mask::%s\n' "$jwt_secret" "$admin_password" "$webhook_token"
+          kubectl create secret generic oficina-api-secrets --dry-run=client -o yaml \
+            --from-literal=JWT_SECRET="$jwt_secret" \
+            --from-literal=ADMIN_PASSWORD="$admin_password" \
+            --from-literal=QUOTE_WEBHOOK_TOKEN="$webhook_token" \
+            --from-literal=SMTP_USER= \
+            --from-literal=SMTP_PASSWORD= \
+            | kubectl label --local -f - app.kubernetes.io/component=config -o yaml > k8s/secret.yaml
+
+      - name: Migrar banco e aplicar manifestos (ConfigMap, Secret, Deployment, Service, HPA)
+        run: IMAGE="${IMAGE_NAME}:${GITHUB_SHA}" ./scripts/k8s/deploy.sh
+
+      - name: Smoke test das APIs no cluster
+        run: ./scripts/k8s/smoke-test.sh
+
+      - name: Teste de carga e autoescalonamento
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.load_test }}
+        run: |
+          set -euo pipefail
+          kubectl kustomize k8s/load-test | sed 's/value: 3m/value: 90s/' | kubectl apply -f -
+          for _ in $(seq 1 16); do
+            sleep 15
+            kubectl -n oficina get hpa oficina-api --no-headers | tee -a hpa.log
+          done
+          kubectl -n oficina wait --for=condition=complete job/oficina-load-test --timeout=300s || true
+          kubectl -n oficina logs job/oficina-load-test --tail=60 || true
+          kubectl -n oficina describe hpa oficina-api | sed -n '/Events/,$p'
+
+      - name: Registrar estado do cluster
+        if: ${{ always() }}
+        run: |
+          {
+            echo '### Recursos no namespace oficina'
+            echo '```'
+            kubectl -n oficina get deploy,statefulset,pods,svc,hpa,jobs -o wide 2>&1 || true
+            echo '```'
+            if [ -f hpa.log ]; then echo '### HPA durante o teste de carga'; echo '```'; cat hpa.log; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coletar logs em caso de falha
+        if: ${{ failure() }}
+        run: |
+          kubectl -n oficina get events --sort-by=.lastTimestamp | tail -50 || true
+          kubectl -n oficina logs deploy/oficina-api --all-containers --tail=200 || true
+          kubectl -n oficina logs job/oficina-db-migrate --all-containers --tail=100 || true
+
+      - name: Manter ambiente para inspeção
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.keep_minutes > 0 }}
+        env:
+          KEEP_MINUTES: ${{ inputs.keep_minutes }}
+        run: sleep "$(( KEEP_MINUTES * 60 ))"
+
+      - name: Destruir ambiente efêmero
+        if: ${{ always() }}
+        run: terraform -chdir=infra destroy -auto-approve || true

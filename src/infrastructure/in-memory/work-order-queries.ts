@@ -1,6 +1,6 @@
 import type { WorkOrderQueries } from '../../application/work-order-queries';
 import { type WorkOrderItem, ItemKind } from '../../domain/work-order/work-order-item';
-import type { WorkOrderStatus } from '../../domain/work-order/status';
+import { isActiveStatus, listingPriority, type WorkOrderStatus } from '../../domain/work-order/status';
 import type { StatusChange } from '../../domain/work-order/status-change';
 import type { StoredWorkOrder, StateSession } from './state';
 
@@ -29,8 +29,10 @@ export class InMemoryWorkOrderQueries implements WorkOrderQueries {
 
   async list(status?: WorkOrderStatus, limit = 50, offset = 0) {
     return [...this.session.state.workOrders.values()]
-      .filter(record => !status || record.order.status === status)
-      .sort((a, b) => b.order.id! - a.order.id!).slice(offset, offset + limit)
+      .filter(record => status ? record.order.status === status : isActiveStatus(record.order.status))
+      .sort((a, b) => listingPriority(a.order.status) - listingPriority(b.order.status)
+        || a.openedAt.getTime() - b.openedAt.getTime() || a.order.id! - b.order.id!)
+      .slice(offset, offset + limit)
       .map(record => {
         const customer = this.session.state.customers.get(record.order.customerId)!;
         const vehicle = this.session.state.vehicles.get(record.order.vehicleId)!;

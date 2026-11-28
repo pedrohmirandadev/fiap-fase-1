@@ -1,0 +1,12 @@
+# Teste de carga para demonstrar o HPA: kubectl apply -k k8s/load-test
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: oficina
+configMapGenerator:
+  - name: oficina-load-test-script
+    files:
+      - script.js
+generatorOptions:
+  disableNameSuffixHash: true
+resources:
+  - job.yaml
