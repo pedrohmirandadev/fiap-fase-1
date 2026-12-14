@@ -15,6 +15,7 @@ export class InMemoryWorkOrderRepository implements WorkOrderRepository {
   }
   async save(order: WorkOrder): Promise<WorkOrder> {
     const state = this.session.state;
+    if (order.id !== undefined && state.deleted.workOrders.has(order.id)) throw new ApplicationError(ErrorKind.NotFound, 'OS não encontrada');
     const vehicle = state.vehicles.get(order.vehicleId);
     if (!state.customers.has(order.customerId) || !vehicle || !vehicle.belongsTo(order.customerId)) {
       throw new ApplicationError(ErrorKind.Conflict, 'Cliente ou veículo inválido');

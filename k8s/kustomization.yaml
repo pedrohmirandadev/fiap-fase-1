@@ -1,0 +1,21 @@
+# Aplicação da oficina no namespace criado pelo Terraform (infra/).
+# Uso: kubectl apply -k k8s  (veja scripts/k8s/deploy.sh para o fluxo completo com o Job de migração)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: oficina
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: oficina
+    includeSelectors: false
+resources:
+  - configmap.yaml
+  - secret.yaml
+  - mailpit.yaml
+  - migration-job.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+images:
+  - name: oficina-api
+    newName: oficina-api
+    newTag: local

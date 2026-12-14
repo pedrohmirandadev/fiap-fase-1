@@ -19,5 +19,5 @@ export const createCustomerRoutes = (useCases: UseCases) => new Elysia()
   })
   .delete('/customers/:id', ({ params }) => useCases.customers.delete.execute(params.id), {
     params: idParams,
-    detail: { summary: 'Exclui cliente e seus veículos e OS em cascata', description: 'Remove também itens, decisões e histórico das OS. Preserva catálogo, saldo, movimentos de estoque (sem vínculo à OS removida) e eventos de auditoria.' }
+    detail: { summary: 'Exclui logicamente o cliente, seus veículos e suas OS', description: 'Os registros deixam de aparecer na API, mas continuam gravados no banco. O CPF/CNPJ e as placas podem ser cadastrados novamente.' }
   });

@@ -2,6 +2,7 @@ import postgres from 'postgres';
 import { randomUUID } from 'node:crypto';
 import { PgUnitOfWork, repositoryContext } from '../../src/infrastructure/database/pg-unit-of-work';
 import { PgWorkOrderQueries } from '../../src/infrastructure/queries/work-order-queries';
+import { applyMigrations } from '../../src/infrastructure/database/migrations';
 import type { RepositoryEnvironment } from './repository-contract';
 
 /** Banco real, schema privado por cenário e rollback até do DDL. */
@@ -20,9 +21,7 @@ export function createPostgresTestEnvironment() {
           const schema = `repository_test_${randomUUID().replaceAll('-', '')}`;
           await transaction.unsafe(`CREATE SCHEMA "${schema}"`);
           await transaction.unsafe(`SET LOCAL search_path TO "${schema}"`);
-          for (const file of ['0001_initial.sql', '0002_workshops.sql', '0003_domain_model.sql', '0004_cascade_deletions.sql']) {
-            await transaction.unsafe(await Bun.file(new URL(`../../migrations/${file}`, import.meta.url)).text());
-          }
+          await applyMigrations(transaction);
           await check({
             repositories: repositoryContext(transaction), unitOfWork: new PgUnitOfWork(transaction),
             workOrderQueries: new PgWorkOrderQueries(transaction),

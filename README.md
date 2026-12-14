@@ -1,165 +1,296 @@
-# Oficina: Tech Challenge Fase 1
+# Oficina: Tech Challenge Fase 2
 
-Backend MVP para organizar clientes, veículos, serviços, estoque e ordens de serviço. A API cria orçamentos, registra a decisão do cliente e acompanha o andamento da OS por um código público aleatório.
+Backend para gestão de ordens de serviço (OS) de uma oficina mecânica: clientes, veículos, serviços, estoque de peças, orçamento, aprovação e acompanhamento da OS.
 
-## Tecnologias e arquitetura
+## Objetivos desta fase
 
-- Bun 1.3+, TypeScript, Elysia, PostgreSQL 17, Drizzle ORM e postgres.js.
-- O sistema é um monólito modular com DDD e Clean Architecture. `domain/` guarda entidades, objetos de valor, invariantes e interfaces de repositório. Há um caso de uso por ação em `application/use-cases/`, adaptadores PostgreSQL em `infrastructure/repositories/` e rotas HTTP em `presentation/routes/`.
-- As rotas chamam casos de uso, que dependem das entidades e dos contratos do domínio. As consultas detalhadas de OS usam uma porta própria. `src/composition.ts` monta os casos de uso a partir de portas; `src/production-composition.ts` liga os adaptadores PostgreSQL; `PgUnitOfWork` executa os casos que precisam de transação.
-- `src/infrastructure/in-memory/` implementa os mesmos contratos para executar casos de uso sem PostgreSQL. `InMemoryUnitOfWork` aplica a operação a uma cópia do estado e só publica essa cópia quando tudo termina com sucesso.
-- PostgreSQL foi escolhido por manter relações e histórico com chaves estrangeiras, restrições e transações nos fluxos de OS e estoque.
-- Elysia gera documentação OpenAPI em `/openapi`. As rotas administrativas usam JWT.
-- Os enums `WorkOrderStatus`, `ItemKind`, `DomainEventName`, `AggregateType`, `DomainErrorKind` e `ErrorKind` definem os valores fechados. Rotas e persistência reutilizam os tipos do domínio, e a API mantém os mesmos valores textuais. O filtro `GET /api/v1/work-orders?status=IN_PROGRESS` valida o estado com `WorkOrderStatus`.
+Com o aumento da demanda e a expansão para novas unidades, a Fase 2 evolui o MVP da Fase 1 para ter qualidade, resiliência e escalabilidade:
 
-## Executar com Docker Compose
+| Objetivo | Como foi atendido |
+| --- | --- |
+| Reduzir riscos operacionais com infraestrutura escalável | API stateless em Kubernetes com 2 a 6 réplicas, probes de saúde, rolling update sem indisponibilidade e encerramento gracioso |
+| Automatizar provisionamento e deploy | Terraform cria o cluster Kubernetes, o metrics-server e o PostgreSQL; a pipeline do GitHub Actions faz build, testes, imagem, provisionamento, migração, deploy e smoke test |
+| Melhorar qualidade e organização do código | Clean Architecture/DDD, Clean Code, 260 testes automatizados com cobertura mínima de 90% por arquivo e Quality Gate do SonarQube |
+| Suportar picos de OS com escalabilidade dinâmica | HorizontalPodAutoscaler por CPU e memória, índice para a fila de OS e teste de carga com k6 |
 
-Pré-requisito: Docker com Compose v2 (Docker Desktop no Windows/macOS ou Docker Engine no Linux). Para iniciar a API para avaliação, não é necessário instalar Bun, criar `.env` ou preencher credenciais:
+### Requisitos da fase e onde estão
+
+| Requisito | Implementação |
+| --- | --- |
+| Abertura de OS com dados do cliente, veículo, serviços e peças | `POST /api/v1/work-orders` aceita `customer` e `vehicle` completos; cliente (CPF/CNPJ) e veículo (placa) são reaproveitados ou criados na mesma transação. Retorna `id` e `trackingCode` |
+| Consulta de status da OS | `GET /api/v1/work-orders/{id}/status` e `GET /api/v1/public/work-orders/{trackingCode}/status`, com `status` e `statusDescription` (Recebida, Em diagnóstico, Aguardando aprovação, Em execução, Finalizada, Entregue) |
+| Aprovação de orçamento por notificação externa | `POST /api/v1/webhooks/quote-decisions`, autenticado pelo header `X-Webhook-Token` (token em Secret) |
+| Listagem ordenada e sem OS encerradas | `GET /api/v1/work-orders`: Em execução > Aguardando aprovação > Diagnóstico > Recebida, mais antigas primeiro; Finalizadas e Entregues saem da fila sem exclusão física (continuam acessíveis por ID ou por `?status=`) |
+| Atualização de status por e-mail | Cada mudança de status confirmada envia e-mail ao cliente via SMTP (Mailpit no ambiente local) |
+| Exclusão lógica | `DELETE` de cliente ou veículo marca `deleted_at` também nas OS relacionadas; nada é apagado do banco e o CPF ou a placa podem ser cadastrados novamente ([política](docs/ddd/exclusoes.md)) |
+| Clean Code, Clean Architecture e testes | Camadas `domain`, `application`, `infrastructure` e `presentation`; casos de uso com portas; testes unitários, de contrato e de integração com PostgreSQL |
+| Docker | [`Dockerfile`](Dockerfile) multiestágio e não root; [`docker-compose.yml`](docker-compose.yml) com API, migração, PostgreSQL e Mailpit |
+| Kubernetes | [`k8s/`](k8s): Deployment, Service, ConfigMap, Secret, HPA, Job de migração e Mailpit |
+| Terraform | [`infra/`](infra): cluster kind, metrics-server, namespace e PostgreSQL (Secret, Service e StatefulSet com volume) |
+| CI/CD | [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml): build, testes, imagem Docker, deploy do banco e dos manifestos no cluster |
+
+## Arquitetura
+
+### Componentes da aplicação
+
+O sistema é um monólito modular com DDD e Clean Architecture. As dependências apontam para dentro: rotas chamam casos de uso, que dependem do domínio e de portas (interfaces); adaptadores de infraestrutura implementam as portas.
+
+```mermaid
+flowchart LR
+  subgraph presentation["presentation (Elysia)"]
+    routes["Rotas REST + OpenAPI\n/api/v1/*"]
+    webhook["Webhook de orçamento\nX-Webhook-Token"]
+  end
+  subgraph application["application"]
+    usecases["Casos de uso\n(abrir OS, status, decidir orçamento...)"]
+    ports["Portas: repositórios, UnitOfWork,\nWorkOrderQueries, Mailer"]
+    dispatcher["EventDispatchingUnitOfWork\n(eventos após commit)"]
+    notify["NotifyCustomerOnStatusChange"]
+  end
+  subgraph domain["domain"]
+    aggregates["Agregados e VOs\nWorkOrder, Customer, Vehicle, Part..."]
+    events["Eventos de domínio"]
+  end
+  subgraph infrastructure["infrastructure"]
+    pg["Repositórios PostgreSQL\n+ PgUnitOfWork"]
+    smtp["SmtpMailer (nodemailer)"]
+    mem["Adaptadores em memória (testes)"]
+  end
+  routes --> usecases
+  webhook --> usecases
+  usecases --> aggregates
+  usecases --> ports
+  aggregates --> events
+  dispatcher --> notify --> ports
+  pg -. implementa .-> ports
+  smtp -. implementa .-> ports
+  mem -. implementa .-> ports
+  pg --> db[(PostgreSQL)]
+  smtp --> mail[[SMTP / Mailpit]]
+```
+
+- `src/domain/`: entidades, objetos de valor, invariantes, transições de status, prioridade da fila e interfaces de repositório.
+- `src/application/`: um caso de uso por ação, portas (`UnitOfWork`, `WorkOrderQueries`, `Mailer`) e o decorador `EventDispatchingUnitOfWork`, que entrega os eventos de domínio aos handlers somente depois do commit. O handler `NotifyCustomerOnStatusChange` transforma eventos de mudança de status em e-mails; uma falha de envio é registrada no log e não desfaz a operação.
+- `src/infrastructure/`: PostgreSQL (repositórios, consultas, migrações com lock consultivo), SMTP e adaptadores em memória.
+- `src/presentation/`: rotas Elysia, validação de entrada, tratamento de erros e documentação OpenAPI.
+- `src/composition.ts` e `src/production-composition.ts`: montagem dos casos de uso com os adaptadores.
+
+### Infraestrutura provisionada
+
+```mermaid
+flowchart TB
+  dev["Desenvolvedor / avaliador\nlocalhost:30080 (API)\nlocalhost:30025 (Mailpit)"]
+  ext["Sistema externo de aprovação"]
+  subgraph tf["Terraform (infra/)"]
+    subgraph kind["Cluster Kubernetes kind 'oficina' (control-plane + worker)"]
+      subgraph ks["namespace kube-system"]
+        ms["metrics-server (Helm)"]
+      end
+      subgraph ns["namespace oficina"]
+        svc["Service oficina-api\nNodePort 30080"]
+        hpa["HPA oficina-api\n2-6 réplicas\nCPU 60% / memória 80%"]
+        deploy["Deployment oficina-api\nprobes, rolling update, non-root"]
+        job["Job oficina-db-migrate\nmigrações + seed"]
+        cm["ConfigMap oficina-api-config"]
+        sec["Secret oficina-api-secrets\nJWT, admin, token do webhook, SMTP"]
+        mp["Deployment/Service mailpit\nSMTP 1025, UI 30025"]
+        pgsvc["Service postgres"]
+        pgss["StatefulSet postgres\nPVC 1Gi"]
+        pgsec["Secret postgres-credentials"]
+      end
+    end
+  end
+  dev --> svc
+  ext -- "POST /webhooks/quote-decisions" --> svc
+  svc --> deploy
+  hpa -. escala .-> deploy
+  ms -. métricas .-> hpa
+  cm & sec & pgsec --> deploy
+  cm & sec & pgsec --> job
+  deploy --> pgsvc --> pgss
+  job --> pgsvc
+  deploy -- SMTP --> mp
+  dev --> mp
+```
+
+| Recurso | Criado por | Função |
+| --- | --- | --- |
+| Cluster kind `oficina` (1 control-plane + 1 worker) | Terraform | Cluster Kubernetes local com as portas 30080 e 30025 publicadas em `127.0.0.1` |
+| `metrics-server` (Helm, `kube-system`) | Terraform | Métricas de CPU/memória para o HPA |
+| Namespace `oficina` | Terraform | Isola aplicação e banco |
+| Secret `postgres-credentials`, Service `postgres`, StatefulSet `postgres` + PVC | Terraform | Banco de dados PostgreSQL 17 com volume persistente e senha aleatória |
+| ConfigMap `oficina-api-config` e Secret `oficina-api-secrets` | `k8s/` | Configuração e variáveis sensíveis (JWT, senha do admin, token do webhook, credenciais SMTP) |
+| Job `oficina-db-migrate` | `k8s/` | Aplica migrações (serializadas por `pg_advisory_xact_lock`) e o seed idempotente antes do rollout |
+| Deployment, Service e HPA `oficina-api` | `k8s/` | API com probes `/health` (prontidão) e `/health/live` (liveness), 100m/192Mi de requests e escala de 2 a 6 réplicas |
+| Deployment/Service `mailpit` | `k8s/` | Servidor SMTP de demonstração e caixa de entrada web |
+
+### Fluxo de deploy
+
+```mermaid
+flowchart LR
+  push["push / PR na main\nou execução manual"] --> build["Build da aplicação\ntypecheck + bun build\n+ kustomize"]
+  push --> tests["Testes e cobertura\nPostgreSQL 17, >= 90% por arquivo"]
+  tests --> sonar["SonarQube"] --> gate["Quality Gate"]
+  build & tests --> image["Imagem Docker\n(push no GHCR na main)"]
+  gate & image --> tf["terraform apply\ncluster + metrics-server + PostgreSQL"]
+  tf --> secret["Secret com valores aleatórios"]
+  secret --> migrate["Job de migração e seed"]
+  migrate --> apply["kubectl apply\nConfigMap, Secret, Deployment,\nService, HPA, Mailpit"]
+  apply --> smoke["Smoke test das APIs\n+ e-mails no Mailpit"]
+  smoke --> load["Teste de carga + HPA\n(opcional)"]
+  load --> destroy["terraform destroy\n(ambiente efêmero)"]
+```
+
+A pipeline não precisa de secrets externos nem de conta em nuvem: o Terraform cria um cluster kind efêmero no próprio runner, valida o deploy completo e o destrói ao final. Em pushes na `main`, a imagem também é publicada em `ghcr.io/<owner>/<repo>`. Detalhes em [docs/testing/ci.md](docs/testing/ci.md).
+
+## APIs
+
+A documentação interativa (Scalar/OpenAPI) fica em `/openapi` e o JSON em `/openapi/json`. A coleção completa do Insomnia está em [`docs/insomnia/oficina-insomnia.json`](docs/insomnia/oficina-insomnia.json), com os ambientes `Local` (`http://localhost:3000`) e `Kubernetes (kind)` (`http://localhost:30080`).
+
+| Método e rota | Autenticação | Descrição |
+| --- | --- | --- |
+| `POST /api/v1/auth/login` | — | Retorna o JWT do administrador |
+| `POST /api/v1/work-orders` | JWT | **Abre OS** com `customer`, `vehicle`, `complaint` e `items` (ou IDs de cadastros existentes). Retorna `id`, `trackingCode`, `status` e total do orçamento |
+| `GET /api/v1/work-orders` | JWT | **Fila ativa**: Em execução > Aguardando aprovação > Diagnóstico > Recebida, mais antigas primeiro, sem Finalizadas/Entregues. `?status=` filtra qualquer status; `limit`/`offset` paginam |
+| `GET /api/v1/work-orders/{id}/status` | JWT | **Status atual** da OS |
+| `GET /api/v1/public/work-orders/{trackingCode}/status` | — | Status atual para o cliente, sem dados pessoais |
+| `POST /api/v1/work-orders/{id}/status` | JWT | Avança a OS (diagnóstico, orçamento, finalização, entrega) e dispara o e-mail |
+| `POST /api/v1/webhooks/quote-decisions` | `X-Webhook-Token` | **Notificação externa** de aprovação ou recusa: `{ trackingCode, approved, quoteVersion, reason?, source? }` |
+| `POST /api/v1/public/work-orders/{trackingCode}/decision` | — | Decisão do cliente pelo código público (Fase 1) |
+| `GET /api/v1/work-orders/{id}`, `/history` | JWT | Detalhe e histórico da OS |
+| `GET /health`, `GET /health/live` | — | Prontidão (API + banco) e liveness |
+
+Exemplo de abertura de OS:
+
+```json
+POST /api/v1/work-orders
+{
+  "customer": { "name": "Marina Souza", "document": "52998224725", "email": "marina@example.test" },
+  "vehicle": { "plate": "ABC1D23", "brand": "Honda", "model": "Civic", "year": 2022 },
+  "complaint": "Revisão e troca de óleo",
+  "items": [ { "type": "SERVICE", "id": 1, "quantity": 1 }, { "type": "PART", "id": 1, "quantity": 4 } ]
+}
+```
+
+O cliente recebe um e-mail a cada mudança de status (Recebida, Em diagnóstico, Aguardando aprovação com valor e instruções de aprovação, Em execução, Finalizada e Entregue). Sem `SMTP_HOST`, a API só registra o envio no log.
+
+## Execução local com Docker Compose
+
+Pré-requisito: Docker com Compose v2. Não é preciso instalar Bun nem criar `.env`:
 
 ```bash
 docker compose up --build
 ```
 
-No Linux com Docker Engine, se o comando retornar `permission denied` para `/var/run/docker.sock`, repita os comandos Docker com `sudo` ou conceda ao usuário acesso ao grupo `docker` e entre novamente na sessão. Esse grupo permite administrar o daemon Docker.
+O serviço `migrate` aplica as migrações e o seed antes da API subir. Endereços (somente loopback):
 
-O Compose espera o banco passar no healthcheck. Quando inicia, a API aplica as migrações e executa o seed com registros fictícios. A API fica em `http://localhost:3000`, o healthcheck em `http://localhost:3000/health`, a documentação OpenAPI/Scalar em `http://localhost:3000/openapi` e o JSON em `http://localhost:3000/openapi/json`. As portas publicadas aceitam conexões apenas pelo próprio computador. O PostgreSQL fica na porta 5432 por padrão; se ela estiver ocupada, copie `.env.example` para `.env` e altere `POSTGRES_HOST_PORT`.
+- API: `http://localhost:3000` (OpenAPI em `/openapi`)
+- Caixa de e-mails (Mailpit): `http://localhost:8025`
+- PostgreSQL: `localhost:5432` (altere `POSTGRES_HOST_PORT` no `.env` se a porta estiver ocupada)
 
-Credenciais fictícias para login: `admin@oficina.local` / `TroqueEstaSenha123!`. Esses valores e os dados do seed servem apenas para a avaliação local. Para encerrar: `docker compose down`; para apagar também o banco e os dados locais: `docker compose down -v`.
+Credenciais fictícias: `admin@oficina.local` / `TroqueEstaSenha123!`; token do webhook: `local-demo-webhook-token-123456`. O seed inclui a cliente Marina Souza, o Honda Civic ABC1D23, serviços e peças. Para encerrar: `docker compose down` (ou `down -v` para apagar os dados).
 
-## Execução sem container para a API
+No Linux com Docker Engine, se aparecer `permission denied` para `/var/run/docker.sock`, use `sudo` ou adicione o usuário ao grupo `docker`.
 
-Para executar a API fora do container, use Bun 1.3 ou superior. O PostgreSQL pode ser iniciado pelo Compose e as variáveis locais vêm do arquivo de exemplo:
+Para executar a API fora do container (Bun 1.3+):
 
 ```bash
 cp .env.example .env
-docker compose up -d db
+docker compose up -d db mailpit
 bun install
 bun run db:setup
 bun run dev
 ```
 
-O seed inclui uma conta administrativa e cadastros de demonstração. A aplicação encerra a inicialização se não receber `DATABASE_URL` ou uma `JWT_SECRET` com ao menos 32 caracteres; o `.env.example` já fornece valores fictícios adequados para a avaliação local.
-Ao executar `bun run dev` diretamente no host, a API escuta somente em `127.0.0.1` por padrão. No Compose, ela escuta dentro da rede do container e a porta publicada continua limitada ao loopback do computador.
-Se você mudou `POSTGRES_HOST_PORT` e executar a API fora do container, ajuste também a porta em `DATABASE_URL` no `.env`; dentro do Compose, a API continua acessando o banco pelo endereço interno `db:5432`.
+## Provisionamento da infraestrutura com Terraform
 
-## Autenticação e demonstração
-
-Faça `POST /api/v1/auth/login` com as credenciais administrativas configuradas no ambiente local. O corpo exige `email` e `password`; evite registrar a senha em arquivos versionados. Envie o token retornado como `Authorization: Bearer <token>` nas rotas administrativas.
-
-O seed inclui a cliente fictícia Marina Souza, um Honda Civic de placa ABC1D23, serviços de troca de óleo e alinhamento e itens de estoque. Cadastre a oficina em `POST /api/v1/workshops` e consulte-a em `GET /api/v1/workshops/{id}`. Depois, crie uma OS usando IDs obtidos nas listagens. Para percorrer o fluxo, avance a OS de `RECEIVED` para `DIAGNOSIS` e `AWAITING_APPROVAL`. Consulte o `trackingCode` e envie a decisão para `/api/v1/public/work-orders/{trackingCode}/decision`. A aprovação inicia a execução e baixa o estoque. Para simular um reparo adicional, use `POST /api/v1/work-orders/{id}/items`; o sistema atualiza o orçamento e aguarda uma nova aprovação. Encerre a OS nos estados `FINISHED` e `DELIVERED`.
-
-## API e coleção Insomnia
-
-Importe `docs/insomnia/oficina-insomnia.json` no Insomnia. O ambiente `Local` aponta para `http://localhost:3000` e a coleção contém exemplos e cenários de erro para as operações documentadas. Depois do login, salve o JWT em `jwt`. Ao criar uma OS, salve `id`, `trackingCode` e `quoteVersion` em `work_order_id`, `tracking_code` e `quote_version`. Atualize `quote_version` se propuser um reparo adicional. Abra `/openapi` no navegador para consultar a documentação interativa; use `/openapi/json` para obter a especificação. Faça login com `POST`; `GET` não é aceito.
-
-### Exclusões em cascata
-
-Ao excluir um cliente, o sistema remove seus veículos e OS. Ao excluir um veículo, remove suas OS. Itens, decisões e histórico das ordens são removidos na mesma transação. O sistema preserva movimentos de estoque e eventos de auditoria; os movimentos ficam sem vínculo com a OS excluída e o saldo não é estornado. As rotas DELETE de serviços e peças desativam esses itens do catálogo e mantêm suas referências. Consulte a [política de exclusões](docs/ddd/exclusoes.md).
-
-Para atualizar um banco já existente, execute `bun run db:migrate`; o Docker Compose também aplica a migração ao iniciar a API.
-
-## Testes e segurança
+Pré-requisitos: Docker, [Terraform](https://developer.hashicorp.com/terraform/install) 1.6+ e kubectl. Os recursos criados estão na tabela de [infraestrutura provisionada](#infraestrutura-provisionada) e em [infra/README.md](infra/README.md).
 
 ```bash
-# Testes que não precisam de banco:
+terraform -chdir=infra init
+terraform -chdir=infra apply
+export KUBECONFIG="$(terraform -chdir=infra output -raw kubeconfig_path)"
+kubectl get nodes
+```
+
+O `apply` cria o cluster, instala o metrics-server e sobe o PostgreSQL com uma senha aleatória guardada no Secret `postgres-credentials`. Para personalizar (nome do cluster, número de workers, versão do Kubernetes, senha do banco), copie `infra/terraform.tfvars.example` para `infra/terraform.tfvars`. Para remover tudo: `terraform -chdir=infra destroy`.
+
+## Deploy no Kubernetes
+
+Com o cluster criado pelo Terraform e o `KUBECONFIG` exportado:
+
+```bash
+BUILD_IMAGE=true ./scripts/k8s/deploy.sh
+./scripts/k8s/smoke-test.sh
+```
+
+O [`deploy.sh`](scripts/k8s/deploy.sh) constrói a imagem, importa-a nos nós do kind (sem registry e sem o CLI do kind), aplica ConfigMap e Secret, executa o Job de migração e só então aplica Deployment, Service, HPA e Mailpit, aguardando o rollout. O [`smoke-test.sh`](scripts/k8s/smoke-test.sh) abre uma OS, aprova o orçamento pelo webhook, confere o status, a fila e os e-mails.
+
+- API: `http://localhost:30080` (OpenAPI em `/openapi`)
+- Mailpit: `http://localhost:30025`
+
+Também é possível aplicar os manifestos diretamente com `kubectl apply -k k8s` depois de importar a imagem `oficina-api:local` no cluster; como Jobs são imutáveis, remova `job/oficina-db-migrate` antes de reaplicar com outra imagem. Em um cluster real, gere o Secret fora do Git (o arquivo versionado tem apenas valores fictícios de avaliação, como o Compose).
+
+### Escalabilidade automática
+
+```bash
+kubectl apply -k k8s/load-test
+kubectl -n oficina get hpa oficina-api -w
+```
+
+O Job k6 simula um pico de abertura de OS (até 40 usuários virtuais por cerca de 4 minutos): cada iteração abre uma OS com cliente e veículo novos, consulta o status e lista a fila. Em execução local de referência, o HPA subiu de 2 para 4 e depois 6 réplicas quando a CPU chegou a 319% do request; o teste abriu 14.852 OS em 44.558 requisições, sem falhas e com p95 de 474 ms. Depois da carga, o HPA reduz as réplicas após a janela de estabilização de 60 s. Para repetir: `kubectl -n oficina delete job oficina-load-test` e aplique novamente.
+
+## Testes e qualidade
+
+```bash
+# Sem banco:
 bun run test:unit
 bun run test:controllers
-bun run test:repositories
 bun run test:memory
 bun run typecheck
 bun run mocks:check
 
-# Suíte completa com cobertura; Compose inicia um PostgreSQL isolado para os testes:
+# Suíte completa com PostgreSQL isolado e cobertura:
 docker compose -p oficina-tests --profile test run --build --rm test-runner
-
-# Somente testes de integração:
-docker compose -p oficina-tests --profile test run --build --rm test-runner bun run test:integration
-
-# Encerre e remova os containers da suíte:
 docker compose -p oficina-tests --profile test down
-
-bun run security:audit
 ```
 
-Os comandos Docker de teste não iniciam a API de demonstração nem usam o banco persistente dela. O banco dos testes não publica porta no computador; cada cenário cria e reverte seu schema. Também é possível usar os atalhos `bun run test:docker` e `bun run test:integration:docker` se Bun já estiver instalado no host.
-
-`bun run test:memory` executa os casos de uso e os repositórios em memória. Esse comando não precisa de Docker, PostgreSQL ou `DATABASE_URL`. Para criar um teste, chame `createInMemoryEnvironment()` de `src/infrastructure/in-memory/context.ts` e injete `repositories`, `unitOfWork` e `workOrderQueries` no caso de uso. Cada chamada cria um estado isolado.
-
-### Análise de qualidade e segurança com SonarQube
-
-O SonarQube Community Build local analisa o código TypeScript e importa a cobertura LCOV do Bun. O perfil Docker `sonar` mantém o servidor e seu PostgreSQL separados dos serviços normais da aplicação.
-
-1. Para habilitar o perfil, configure `SONAR_DB_PASSWORD` no arquivo `.env`. Inicie somente o SonarQube e o banco dele:
-
-   ```bash
-   docker compose --profile sonar up -d sonarqube
-   ```
-
-2. Quando o servidor responder em `http://localhost:9000`, entre com a credencial inicial configurada no ambiente, troque-a e gere um token do tipo **Project Analysis Token**.
-3. Salve o token como `SONAR_TOKEN` em `.env` e gere cobertura e análise:
-
-   ```bash
-   bun run test:sonar
-   bun run sonar:scan
-   ```
-
-Consulte o resultado no projeto `oficina-tech-challenge` do SonarQube. O serviço só aceita conexões locais. Para encerrar e preservar os dados, execute `docker compose --profile sonar down`. Evite `down -v` se quiser manter o histórico e as configurações do SonarQube.
-
-```ts
-const { repositories, unitOfWork, workOrderQueries } = createInMemoryEnvironment();
-const createCustomer = new CreateCustomer(repositories.customers);
-const customer = await createCustomer.execute({ name: 'Marina Souza', document: '52998224725' });
-// Injete unitOfWork nos casos de uso transacionais e workOrderQueries nas consultas.
-```
-
-Use `createMockEnvironment()` de `tests/mocks` quando precisar controlar retornos e inspecionar chamadas. Cada chamada cria mocks dos sete repositórios, eventos, consultas de OS e UnitOfWork, além das entidades relacionadas. `bun run mocks:generate` gera os mocks a partir das interfaces; `bun run mocks:check` verifica se estão sincronizados. Veja [mocks e fábricas](docs/testing/mocks.md).
-
-O projeto exige cobertura de **90% em linhas e funções por arquivo medido**, incluindo domínio, aplicação, infraestrutura e apresentação. `test:coverage` sempre executa as integrações. Os testes PostgreSQL aplicam as migrações em schemas exclusivos e revertem os dados e o DDL ao terminar. Eles não precisam do seed nem de uma API já iniciada. `bun test`, `bun test --coverage`, `bun run test` e `bun run test:coverage` executam todas as integrações e precisam de um PostgreSQL em `DATABASE_URL`; para a avaliação sem configurar banco, use o serviço `test-runner` do Compose. Esses comandos não dependem de `RUN_INTEGRATION` e não ignoram testes. Para executar apenas testes sem banco, use `test:unit`, `test:controllers`, `test:repositories` ou `test:memory`.
-
-Veja a [matriz de testes, comandos e exclusões da cobertura](docs/testing/README.md), a [evidência de cobertura executada em 30/10/2026](docs/testing/coverage-evidence-2026-10-30.md), a [pipeline de qualidade](docs/testing/ci.md), o [relatório de vulnerabilidades em PDF](docs/security/vulnerability-report.pdf) (com [fonte editável em Markdown](docs/security/vulnerability-report.md)) e a [auditoria de dependências](docs/security/dependency-audit.md).
-
-## Integração contínua
-
-O GitHub Actions executa a suíte completa com PostgreSQL e verifica tipos e mocks. A pipeline exige cobertura global de linhas e funções acima de 90%, pelo menos 90% em cada arquivo medido e nenhum teste ignorado. Em seguida, inicia um SonarQube temporário com o Compose da `main`, importa o LCOV e aguarda o Quality Gate. A pipeline não precisa de secrets externos.
-
-O check final **Quality Gate** reúne esses resultados. Marque-o como obrigatório na proteção da `main` para bloquear merges que falhem nas verificações. Consulte a [pipeline de qualidade](docs/testing/ci.md) para detalhes, artefatos e instruções de reprodução.
+A pipeline exige cobertura de **90% em linhas e funções por arquivo medido**, nenhum teste pulado e o Quality Gate do SonarQube. Os testes de contrato (`tests/support/repository-contract.ts`) rodam contra os adaptadores em memória e contra o PostgreSQL real, incluindo a ordenação da fila. Veja a [matriz de testes](docs/testing/README.md), a [pipeline](docs/testing/ci.md), os [mocks e fábricas](docs/testing/mocks.md), o [relatório de vulnerabilidades](docs/security/vulnerability-report.pdf) e a [auditoria de dependências](docs/security/dependency-audit.md). Para rodar o SonarQube localmente, use o perfil `sonar` do Compose (`docker compose --profile sonar up -d sonarqube`, depois `bun run test:sonar` e `bun run sonar:scan` com `SONAR_TOKEN` no `.env`).
 
 ## Estrutura
 
 ```text
-src/domain/<agregado>/            entidade e interface do seu repositório
-src/domain/shared/                objetos de valor e erro de domínio
-src/application/use-cases/<area>/ um arquivo por caso de uso
-src/application/unit-of-work.ts   contrato de transação
-src/application/work-order-queries.ts  porta de leitura da OS
-src/infrastructure/repositories/  um adaptador PostgreSQL por repositório
-src/infrastructure/queries/       consultas de leitura da OS
-src/infrastructure/database/      DAO SQL, Unit of Work, schema, migração e seed
-src/infrastructure/in-memory/     adaptadores, consultas e Unit of Work em memória
-src/presentation/routes/          rotas Elysia por módulo
-src/presentation/presenters.ts    mapeamento de entidades para respostas HTTP
-src/composition.ts                monta os casos de uso com portas injetadas
-src/production-composition.ts     conecta os casos de uso aos adaptadores PostgreSQL
-src/presentation/production-app.ts  cria a API com dependências de produção
-migrations/                       SQL versionado
-tests/                            testes integrados e sem banco
-docs/ddd/                         Event Storming e linguagem ubíqua
-docs/insomnia/                    coleção exportada
+src/domain/                    entidades, VOs, status e prioridade da fila, interfaces de repositório
+src/application/use-cases/     um caso de uso por ação
+src/application/               portas (UnitOfWork, consultas, Mailer), despacho de eventos e e-mail de status
+src/infrastructure/database/   conexão, Unit of Work, migrações e seed
+src/infrastructure/repositories/  adaptadores PostgreSQL
+src/infrastructure/email/      SMTP (nodemailer) e log
+src/infrastructure/in-memory/  adaptadores em memória para testes
+src/presentation/              app Elysia, rotas e validação
+migrations/                    SQL versionado
+k8s/                           manifestos Kubernetes (kustomize) e teste de carga
+infra/                         Terraform: cluster, metrics-server e PostgreSQL
+scripts/k8s/                   deploy e smoke test no cluster
+.github/workflows/             pipeline CI/CD e auditoria de dependências
+docs/                          DDD, Event Storming, testes, segurança, coleção Insomnia e entrega
 ```
 
-## Event Storming em oito etapas
+## Documentação de domínio (Fase 1)
 
-Com a API em execução, abra **http://localhost:3000/event-storming/**. Também é possível abrir `docs/ddd/event-storming/index.html` diretamente no navegador, sem conexão de rede. O material percorre descoberta, linha do tempo, pontos de atenção, eventos pivotais, comandos e atores, leituras e políticas, agregados, entidades, VOs e bounded contexts. Cada etapa tem um SVG independente, um diagrama Mermaid e uma explicação em Markdown.
+Com a API em execução, o Event Storming fica em `/event-storming/` (também em `docs/ddd/event-storming/index.html`). Consulte a [documentação DDD](docs/ddd/README.md), o [modelo tático](docs/ddd/modelo-tatico.md), as [decisões](docs/ddd/decisoes.md), a [política de exclusões](docs/ddd/exclusoes.md) e o [quadro no Miro](https://miro.com/app/board/uXjVEXyyV68=/?share_link_id=376913126076). A apresentação da entrega da Fase 1 está no [YouTube](https://www.youtube.com/watch?v=16zfOA1YGyU).
 
-Os handlers executam ações explícitas da OS e persistem o agregado completo. A aprovação e as movimentações de estoque gravam eventos em `domain_events` na mesma transação. O projeto não usa broker nem Event Sourcing. Cada orçamento tem uma versão. Ao aprovar ou rejeitar, envie o `quoteVersion` retornado pelo acompanhamento público; a API recusa versões antigas.
+## Vídeo de demonstração
 
-Para gerar os quadros novamente, execute `python3 scripts/generate-event-storming.py`. Consulte também o [modelo tático](docs/ddd/modelo-tatico.md), as [decisões](docs/ddd/decisoes.md) e a [rastreabilidade](docs/ddd/rastreabilidade.md).
+<!-- Substitua pelo link do YouTube/Vimeo (público ou não listado, até 15 minutos). -->
+**Link do vídeo:** _a publicar_
 
-## Documentação DDD e demonstração
+O vídeo demonstra o deploy da aplicação, a execução do CI/CD, o consumo das APIs e a escalabilidade automática. O roteiro e a lista do que falta antes da entrega estão em [docs/entrega/checklist-entrega-fase2.md](docs/entrega/checklist-entrega-fase2.md).
 
-Consulte a [documentação DDD](docs/ddd/README.md), sua [versão exportada em PDF](docs/ddd/documentacao-ddd.pdf) e o [quadro de DDD e Event Storming no Miro](https://miro.com/app/board/uXjVEXyyV68=/?share_link_id=376913126076), disponível para visualização. Esses materiais descrevem o modelo de domínio e sua relação com a implementação. A apresentação completa da entrega está disponível no [YouTube](https://www.youtube.com/watch?v=16zfOA1YGyU).
-## Limitações atuais do MVP
+## Limitações conhecidas
 
-- A API cobre as operações principais. Algumas listagens ainda não têm paginação ou filtros, e nem todos os recursos permitem atualizar todos os campos.
-- A API registra a rejeição do orçamento, mas não muda a OS para um estado próprio de rejeição, que o desafio não define. A OS continua em espera para permitir outra decisão depois de um ajuste no orçamento.
-- O sistema não envia notificações. O cliente consulta o orçamento e o andamento pela API.
+- O cluster é local (kind); o mesmo conjunto de manifestos pode ser aplicado em um cluster gerenciado, trocando o Terraform do cluster e usando um registry (a pipeline já publica no GHCR).
+- O PostgreSQL roda com uma réplica no cluster; alta disponibilidade do banco exigiria um serviço gerenciado ou um operador.
+- Os e-mails são enviados depois do commit, de forma síncrona e sem fila de reenvio; uma falha de SMTP é registrada no log sem afetar a OS.
+- Registros excluídos logicamente continuam no banco, inclusive dados pessoais; não há rota para restaurá-los nem rotina de anonimização.
+- A recusa do orçamento é registrada, mas a OS continua em "Aguardando aprovação" até uma nova decisão, pois o desafio não define um estado de recusa.

@@ -1,3 +1,4 @@
+import { ApplicationError, ErrorKind } from '../../application/errors';
 import { WorkOrder } from '../../domain/work-order/work-order';
 import { WorkOrderItem, ItemKind } from '../../domain/work-order/work-order-item';
 import { QuoteDecision } from '../../domain/work-order/quote-decision';
@@ -22,25 +23,32 @@ export class PgWorkOrderRepository extends PostgresDao implements WorkOrderRepos
       history.map(change => new StatusChange(change.from_status, change.to_status, change.note ?? undefined, change.created_at, change.id)), new QuoteVersion(row.quote_version));
   }
   async findById(id: number, lock = false) {
-    const row = await this.first<Row>(`SELECT * FROM work_orders WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
+    const row = await this.first<Row>(`SELECT * FROM work_orders WHERE id = $1 AND deleted_at IS NULL${lock ? ' FOR UPDATE' : ''}`, [id]);
     return row && this.hydrate(row);
   }
   async findByTrackingCode(code: string, lock = false) {
-    const row = await this.first<Row>(`SELECT * FROM work_orders WHERE tracking_code = $1${lock ? ' FOR UPDATE' : ''}`, [code]);
+    const row = await this.first<Row>(`SELECT * FROM work_orders WHERE tracking_code = $1 AND deleted_at IS NULL${lock ? ' FOR UPDATE' : ''}`, [code]);
     return row && this.hydrate(row);
   }
 
-  /** Chamado dentro de UnitOfWork; todos os filhos são persistidos pela raiz. */
+  /**
+   * Chamado dentro de UnitOfWork; todos os filhos são persistidos pela raiz.
+   * A inserção trava cliente e veículo ativos, para não concorrer com a exclusão deles.
+   */
   async save(order: WorkOrder): Promise<WorkOrder> {
     const started = order.history.find(change => change.to === WorkOrderStatus.InProgress)?.createdAt;
     const finished = order.history.find(change => change.to === WorkOrderStatus.Finished)?.createdAt;
     const delivered = order.history.find(change => change.to === WorkOrderStatus.Delivered)?.createdAt;
     const row = order.id === undefined
-      ? await this.first<Row>('INSERT INTO work_orders (tracking_code,customer_id,vehicle_id,complaint,status,quote_total_cents,quote_version) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+      ? await this.first<Row>(`INSERT INTO work_orders (tracking_code,customer_id,vehicle_id,complaint,status,quote_total_cents,quote_version)
+          SELECT $1, c.id, v.id, $4, $5::os_status, $6::int, $7::int FROM customers c JOIN vehicles v ON v.customer_id = c.id
+          WHERE c.id = $2 AND v.id = $3 AND c.deleted_at IS NULL AND v.deleted_at IS NULL FOR SHARE OF c, v RETURNING *`,
         [order.trackingCode.value, order.customerId, order.vehicleId, order.complaint, order.status, order.quote.cents, order.quoteVersion.value])
-      : await this.first<Row>('UPDATE work_orders SET status=$2, quote_total_cents=$3, quote_version=$4, started_at=$5, finished_at=$6, delivered_at=$7, updated_at=now() WHERE id=$1 RETURNING *',
+      : await this.first<Row>('UPDATE work_orders SET status=$2, quote_total_cents=$3, quote_version=$4, started_at=$5, finished_at=$6, delivered_at=$7, updated_at=now() WHERE id=$1 AND deleted_at IS NULL RETURNING *',
         [order.id, order.status, order.quote.cents, order.quoteVersion.value, started ?? null, finished ?? null, delivered ?? null]);
-    if (!row) throw new Error('OS não encontrada ao persistir agregado');
+    if (!row) throw order.id === undefined
+      ? new ApplicationError(ErrorKind.Conflict, 'Cliente ou veículo inválido')
+      : new ApplicationError(ErrorKind.NotFound, 'OS não encontrada');
     for (const item of order.items) {
       if (item.id === undefined) {
         await this.rows('INSERT INTO order_items (work_order_id,kind,service_id,part_id,description,quantity,unit_price_cents,consumed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',

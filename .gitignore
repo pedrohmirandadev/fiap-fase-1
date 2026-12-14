@@ -6,3 +6,9 @@ dist/
 .DS_Store
 __pycache__/
 sonar-reports/
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/terraform.tfvars
+infra/crash.log
+infra/*-config

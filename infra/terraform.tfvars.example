@@ -1,0 +1,5 @@
+# Copie para terraform.tfvars (ignorado pelo Git) para alterar os padrões.
+cluster_name = "oficina"
+worker_count = 1
+# node_image  = "kindest/node:v1.33.1"
+# db_password = "defina-uma-senha-forte"  # se omitida, o Terraform gera uma senha aleatória

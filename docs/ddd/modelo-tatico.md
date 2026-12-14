@@ -47,7 +47,7 @@ Endereço, email e telefone ainda são strings. O schema HTTP valida o formato d
 
 ### Exclusões
 
-Ao excluir cliente ou veículo, o sistema também remove suas OS e os filhos dessas ordens. Os movimentos de estoque permanecem, mas perdem o vínculo à OS excluída. Os eventos registrados continuam disponíveis para auditoria. Serviços e peças são desativados. Consulte a [política e os limites transacionais](exclusoes.md).
+Clientes e veículos usam exclusão lógica: o registro e suas OS deixam de ser lidos pela aplicação, mas continuam gravados com itens, decisões, histórico e movimentos de estoque. CPF/CNPJ e placa podem ser cadastrados novamente. Serviços e peças são desativados. Consulte a [política e os limites transacionais](exclusoes.md).
 
 ## VOs implementados
 

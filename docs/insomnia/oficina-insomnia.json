@@ -1,14 +1,14 @@
 {
   "_type": "export",
   "__export_format": 4,
-  "__export_date": "2026-09-28T12:00:00.000Z",
+  "__export_date": "2026-11-27T00:00:00.000Z",
   "__export_source": "insomnia.desktop.app:v10.0.0",
   "resources": [
     {
       "_id": "wrk_oficina",
       "_type": "workspace",
       "name": "Oficina Tech Challenge",
-      "description": "API REST do MVP da oficina"
+      "description": "API REST da oficina (Fase 2): abertura de OS com cliente/veículo, fila priorizada, status, webhook de orçamento e notificações por e-mail"
     },
     {
       "_id": "env_oficina",
@@ -25,7 +25,19 @@
         "work_order_id": "1",
         "tracking_code": "",
         "workshop_id": "1",
-        "quote_version": 1
+        "quote_version": 1,
+        "webhook_token": "local-demo-webhook-token-123456",
+        "mailpit_url": "http://localhost:8025"
+      }
+    },
+    {
+      "_id": "env_oficina_k8s",
+      "_type": "environment",
+      "parentId": "env_oficina",
+      "name": "Kubernetes (kind)",
+      "data": {
+        "base_url": "http://localhost:30080",
+        "mailpit_url": "http://localhost:30025"
       }
     },
     {
@@ -470,7 +482,7 @@
       "_id": "req_order_create",
       "_type": "request",
       "parentId": "grp_orders",
-      "name": "Criar OS e orçamento",
+      "name": "Criar OS por IDs de cadastros existentes",
       "method": "POST",
       "url": "{{ _.base_url }}/api/v1/work-orders",
       "body": {
@@ -489,10 +501,132 @@
       ]
     },
     {
+      "_id": "req_order_open_full",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Abrir OS com dados do cliente, veículo, serviços e peças",
+      "method": "POST",
+      "url": "{{ _.base_url }}/api/v1/work-orders",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"customer\": {\n    \"name\": \"Marina Souza\",\n    \"document\": \"52998224725\",\n    \"email\": \"marina@example.test\",\n    \"phone\": \"+5511999990000\"\n  },\n  \"vehicle\": {\n    \"plate\": \"ABC1D23\",\n    \"brand\": \"Honda\",\n    \"model\": \"Civic\",\n    \"year\": 2022\n  },\n  \"complaint\": \"Revisão e troca de óleo\",\n  \"items\": [\n    {\n      \"type\": \"SERVICE\",\n      \"id\": {{ _.service_id }},\n      \"quantity\": 1\n    },\n    {\n      \"type\": \"PART\",\n      \"id\": {{ _.part_id }},\n      \"quantity\": 1\n    }\n  ]\n}"
+      },
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ _.jwt }}"
+        },
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "description": "Cria cliente e veículo quando não existem (CPF/CNPJ e placa) e retorna id e trackingCode. Salve id em work_order_id e trackingCode em tracking_code."
+    },
+    {
+      "_id": "req_order_status",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Consultar status da OS (administrativo)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/api/v1/work-orders/{{ _.work_order_id }}/status",
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ _.jwt }}"
+        }
+      ]
+    },
+    {
+      "_id": "req_public_status",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Público: consultar status da OS",
+      "method": "GET",
+      "url": "{{ _.base_url }}/api/v1/public/work-orders/{{ _.tracking_code }}/status",
+      "headers": []
+    },
+    {
+      "_id": "req_webhook_approve",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Webhook externo: aprovar orçamento",
+      "method": "POST",
+      "url": "{{ _.base_url }}/api/v1/webhooks/quote-decisions",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"trackingCode\": \"{{ _.tracking_code }}\",\n  \"approved\": true,\n  \"quoteVersion\": {{ _.quote_version }},\n  \"source\": \"gateway-aprovacao\"\n}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Webhook-Token",
+          "value": "{{ _.webhook_token }}"
+        }
+      ]
+    },
+    {
+      "_id": "req_webhook_reject",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Webhook externo: recusar orçamento",
+      "method": "POST",
+      "url": "{{ _.base_url }}/api/v1/webhooks/quote-decisions",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"trackingCode\": \"{{ _.tracking_code }}\",\n  \"approved\": false,\n  \"quoteVersion\": {{ _.quote_version }},\n  \"reason\": \"Cliente pediu revisão do valor\",\n  \"source\": \"gateway-aprovacao\"\n}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Webhook-Token",
+          "value": "{{ _.webhook_token }}"
+        }
+      ]
+    },
+    {
+      "_id": "req_webhook_unauthorized",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Erro esperado: webhook sem token (401)",
+      "method": "POST",
+      "url": "{{ _.base_url }}/api/v1/webhooks/quote-decisions",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\n  \"trackingCode\": \"{{ _.tracking_code }}\",\n  \"approved\": true,\n  \"quoteVersion\": {{ _.quote_version }}\n}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        }
+      ]
+    },
+    {
+      "_id": "req_orders_finished",
+      "_type": "request",
+      "parentId": "grp_orders",
+      "name": "Listar OS finalizadas (filtro explícito)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/api/v1/work-orders?status=FINISHED",
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ _.jwt }}"
+        }
+      ]
+    },
+    {
       "_id": "req_orders",
       "_type": "request",
       "parentId": "grp_orders",
-      "name": "Listar OS",
+      "name": "Listar fila ativa de OS (execução > aprovação > diagnóstico > recebida; mais antigas primeiro)",
       "method": "GET",
       "url": "{{ _.base_url }}/api/v1/work-orders",
       "headers": [
@@ -766,7 +900,7 @@
       "_id": "req_customer_delete_selected",
       "_type": "request",
       "parentId": "grp_customers",
-      "name": "Excluir cliente, veículos e OS em cascata (registro descartável)",
+      "name": "Excluir cliente, veículos e OS (exclusão lógica)",
       "method": "DELETE",
       "url": "{{ _.base_url }}/api/v1/customers/{{ _.customer_id }}",
       "headers": [
@@ -775,13 +909,13 @@
           "value": "Bearer {{ _.jwt }}"
         }
       ],
-      "description": "Exclusão física do cliente e de seus veículos e OS, incluindo itens, decisões e histórico das ordens. Mantém catálogo, saldo, movimentos de estoque sem o vínculo à OS e eventos de auditoria."
+      "description": "Exclusão lógica do cliente, de seus veículos e de suas OS: deixam de aparecer na API (404), mas continuam gravados no banco. O CPF/CNPJ e as placas podem ser cadastrados novamente."
     },
     {
       "_id": "req_vehicle_delete_selected",
       "_type": "request",
       "parentId": "grp_customers",
-      "name": "Excluir veículo e OS em cascata (registro descartável)",
+      "name": "Excluir veículo e OS (exclusão lógica)",
       "method": "DELETE",
       "url": "{{ _.base_url }}/api/v1/vehicles/{{ _.vehicle_id }}",
       "headers": [
@@ -790,7 +924,16 @@
           "value": "Bearer {{ _.jwt }}"
         }
       ],
-      "description": "Exclusão física do veículo e de suas OS, incluindo itens, decisões e histórico das ordens. Mantém cliente, catálogo, saldo, movimentos de estoque sem o vínculo à OS e eventos de auditoria."
+      "description": "Exclusão lógica do veículo e de suas OS: deixam de aparecer na API (404), mas continuam gravados no banco. O cliente é mantido e a placa pode ser cadastrada novamente."
+    },
+    {
+      "_id": "req_health_live",
+      "_type": "request",
+      "parentId": "wrk_oficina",
+      "name": "Liveness (sem banco)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/health/live",
+      "headers": []
     }
   ]
 }

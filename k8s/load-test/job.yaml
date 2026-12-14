@@ -1,0 +1,51 @@
+# Simula pico de abertura e consulta de OS. Acompanhe com: kubectl get hpa -n oficina -w
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: oficina-load-test
+  labels:
+    app.kubernetes.io/name: oficina-load-test
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: oficina-load-test
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:0.54.0
+          args: ["run", "--quiet", "/scripts/script.js"]
+          env:
+            - name: API_URL
+              value: http://oficina-api:3000
+            - name: ADMIN_EMAIL
+              valueFrom:
+                configMapKeyRef:
+                  name: oficina-api-config
+                  key: ADMIN_EMAIL
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: oficina-api-secrets
+                  key: ADMIN_PASSWORD
+            - name: PEAK_VUS
+              value: "40"
+            - name: HOLD
+              value: 3m
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+      volumes:
+        - name: script
+          configMap:
+            name: oficina-load-test-script

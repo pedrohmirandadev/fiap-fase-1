@@ -1,6 +1,20 @@
-# GitHub Actions: testes, cobertura e SonarQube
+# GitHub Actions: CI/CD com testes, SonarQube e deploy no Kubernetes
 
-O workflow `.github/workflows/quality.yml` roda em pull requests para `main`, em pushes para `main` e quando alguém o inicia manualmente por `workflow_dispatch`.
+O workflow `.github/workflows/ci-cd.yml` (nome **CI/CD**) roda em pull requests para `main`, em pushes para `main` e quando alguém o inicia manualmente por `workflow_dispatch`. Na Fase 1 ele se chamava `quality.yml`; os jobs de qualidade continuam iguais e a Fase 2 acrescentou build, imagem Docker e deploy.
+
+```text
+Build da aplicação ─┐
+Testes e cobertura ─┼─> SonarQube ─> Quality Gate ─┐
+                    └─> Imagem Docker ─────────────┴─> Deploy no Kubernetes
+```
+
+| Job | O que faz |
+| --- | --- |
+| Build da aplicação | Instala dependências, verifica tipos, gera o bundle (`bun build`) e valida os manifestos com `kubectl kustomize` |
+| Imagem Docker | Constrói o estágio `runtime` do Dockerfile, confirma que roda como usuário não root, exporta a imagem para o deploy e, em pushes na `main`, publica `ghcr.io/<owner>/<repo>:<sha>` e `:latest` |
+| Deploy no Kubernetes | `terraform apply` em `infra/` (cluster kind, metrics-server, namespace e PostgreSQL), gera um Secret com valores aleatórios, executa `scripts/k8s/deploy.sh` (Job de migração + ConfigMap, Secret, Deployment, Service, HPA e Mailpit), roda `scripts/k8s/smoke-test.sh` e destrói o ambiente efêmero ao final |
+
+Ao iniciar manualmente (**Actions → CI/CD → Run workflow**), marque `load_test` para executar o teste de carga e registrar o HPA no resumo da execução; `keep_minutes` mantém o ambiente ativo por alguns minutos antes da destruição.
 
 ## Checks
 
