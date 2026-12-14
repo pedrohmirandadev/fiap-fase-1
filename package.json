@@ -20,10 +20,10 @@
     "sonar:scan": "docker compose --profile sonar run --rm sonar-scanner",
     "typecheck": "tsc --noEmit",
     "security:audit": "bun audit",
-    "test:unit": "bun test ./src/domain ./tests/domain.test.ts ./tests/application.test.ts ./tests/infrastructure.test.ts ./tests/state.test.ts ./tests/notifications.test.ts",
+    "test:unit": "bun test ./src/domain ./tests/domain.test.ts ./tests/application.test.ts ./tests/infrastructure.test.ts ./tests/state.test.ts ./tests/notifications.test.ts ./tests/migrations.test.ts ./tests/k8s-manifests.test.ts",
     "test:controllers": "bun test ./tests/controllers.test.ts ./tests/phase2-routes.test.ts",
     "test:repositories": "bun test ./tests/repositories.test.ts",
-    "test:integration": "bun test ./tests/api.integration.test.ts ./tests/repositories.integration.test.ts ./tests/cascade-deletions.integration.test.ts"
+    "test:integration": "bun test ./tests/api.integration.test.ts ./tests/repositories.integration.test.ts ./tests/soft-deletion.integration.test.ts ./tests/startup.integration.test.ts"
   },
   "dependencies": {
     "@elysia/cors": "^1.4.2",

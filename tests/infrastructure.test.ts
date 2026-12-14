@@ -42,7 +42,7 @@ describe('DAO e unidade de trabalho PostgreSQL', () => {
 });
 
 describe('Metadados relacionais do Drizzle', () => {
-  it('define as tabelas, os estados e as mesmas políticas de cascata das migrações', () => {
+  it('define as tabelas, os estados e as mesmas políticas de exclusão das migrações', () => {
     expect(schema.osStatus.enumValues).toEqual(['RECEIVED','DIAGNOSIS','AWAITING_APPROVAL','IN_PROGRESS','FINISHED','DELIVERED']);
     for (const table of [schema.users, schema.workshops, schema.customers, schema.vehicles, schema.services, schema.parts, schema.workOrders, schema.orderItems, schema.statusHistory, schema.quoteDecisions, schema.inventoryMovements, schema.domainEvents]) {
       const config = getTableConfig(table);
@@ -50,12 +50,18 @@ describe('Metadados relacionais do Drizzle', () => {
       expect(config.name).toBeTruthy();
     }
     const actions = (table: Parameters<typeof getTableConfig>[0]) => getTableConfig(table).foreignKeys.map(key => ({ column: key.reference().columns[0]!.name, action: key.onDelete }));
-    expect(actions(schema.vehicles)).toEqual([{ column: 'customer_id', action: 'cascade' }]);
-    expect(actions(schema.workOrders)).toEqual([{ column: 'customer_id', action: 'cascade' }, { column: 'vehicle_id', action: 'cascade' }]);
+    expect(actions(schema.vehicles)).toEqual([{ column: 'customer_id', action: 'no action' }]);
+    expect(actions(schema.workOrders)).toEqual([{ column: 'customer_id', action: 'no action' }, { column: 'vehicle_id', action: 'no action' }]);
     for (const table of [schema.orderItems, schema.statusHistory, schema.quoteDecisions]) expect(actions(table)).toContainEqual({ column: 'work_order_id', action: 'cascade' });
     expect(actions(schema.inventoryMovements)).toContainEqual({ column: 'work_order_id', action: 'set null' });
     expect(actions(schema.inventoryMovements)).toContainEqual({ column: 'part_id', action: 'no action' });
-    expect(getTableConfig(schema.vehicles).indexes.map(index => index.config.name)).toEqual(['vehicles_customer_id_idx']);
+    expect(getTableConfig(schema.vehicles).indexes.map(index => index.config.name)).toEqual(['vehicles_customer_id_idx', 'vehicles_plate_active_key']);
+    for (const table of [schema.customers, schema.vehicles]) {
+      const config = getTableConfig(table), active = config.indexes.find(index => index.config.name?.endsWith('_active_key'))!;
+      expect(active.config).toMatchObject({ unique: true, where: expect.anything() });
+      expect(config.columns.some(column => column.isUnique)).toBe(false);
+    }
+    for (const table of [schema.customers, schema.vehicles, schema.workOrders]) expect(getTableConfig(table).columns.find(column => column.name === 'deleted_at')?.notNull).toBe(false);
     expect(getTableConfig(schema.workOrders).indexes.map(index => index.config.name)).toEqual(['work_orders_customer_id_idx', 'work_orders_vehicle_id_idx']);
     expect(getTableConfig(schema.orderItems).indexes.map(index => index.config.name)).toEqual(['order_items_work_order_id_idx', 'order_items_service_id_idx', 'order_items_part_id_idx']);
   });

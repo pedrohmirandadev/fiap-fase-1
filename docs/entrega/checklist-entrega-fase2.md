@@ -1,23 +1,24 @@
 # Checklist de entrega: Tech Challenge Fase 2
 
-Situação em 27/11/2026, branch `feat/fase-2-tech-challenge`.
+Situação em 14/12/2026, branch `feat/fase-2-tech-challenge` ([PR nº 11](https://github.com/pedrohmirandadev/fiap-fase-1/pull/11)).
 
 ## 1. O que já está implementado e verificado
 
 | Requisito do enunciado | Situação | Como foi verificado |
 | --- | --- | --- |
 | Clean Code / Clean Architecture | ✅ | Camadas mantidas; novos casos de uso, portas (`Mailer`) e adaptadores sem acoplamento ao framework |
-| Testes automatizados dos fluxos críticos | ✅ | 230 testes, 0 falhas, 100% de linhas e 99% de funções; mínimo de 90% por arquivo (inclui PostgreSQL real) |
+| Testes automatizados dos fluxos críticos | ✅ | 260 testes, 0 falhas, 100% de linhas e 99% de funções; mínimo de 90% por arquivo (inclui PostgreSQL real) |
 | API: abertura de OS com cliente, veículo, serviços e peças | ✅ | Testes + smoke test no Compose e no Kubernetes |
 | API: consulta de status | ✅ | `GET /work-orders/{id}/status` e `GET /public/work-orders/{code}/status` |
 | API: aprovação de orçamento por notificação externa | ✅ | `POST /webhooks/quote-decisions` com `X-Webhook-Token` (401 sem token, 200 com token) |
 | API: listagem ordenada, mais antigas primeiro, sem finalizadas/entregues | ✅ | Teste de contrato em memória e no PostgreSQL |
 | Atualização de status por e-mail | ✅ | E-mails recebidos no Mailpit (Compose e Kubernetes) |
+| Exclusão lógica de cliente, veículo e OS | ✅ | Contrato em memória e no PostgreSQL, concorrência, migração de banco com dados e seed reexecutado |
 | Dockerfile e docker-compose | ✅ | `docker compose up --build`: migração, seed, API saudável e Mailpit |
 | Manifestos K8s: Deployment, Service, ConfigMap, Secret, HPA | ✅ | Aplicados em cluster kind; rollout e smoke test aprovados |
 | HPA por CPU/memória | ✅ | Teste de carga k6: 2 → 4 → 6 réplicas, 14.852 OS, 0% de erro |
 | Terraform: cluster Kubernetes + banco de dados | ✅ | `terraform validate` e `apply` executados (Terraform 1.17 em container) |
-| Pipeline CI/CD (build, testes, imagem, deploy no cluster, banco, manifestos) | ⚠️ | `actionlint` e `shellcheck` sem erros; **ainda não executada no GitHub** (passo 2) |
+| Pipeline CI/CD (build, testes, imagem, deploy no cluster, banco, manifestos) | ⚠️ | Primeira execução no GitHub: build, testes e imagem passaram; o SonarQube reprovou por um bug em `migrations.ts`, já corrigido. **O deploy no Kubernetes ainda não rodou no GitHub** (passo 2) |
 | README com solução, arquitetura, instruções e links | ⚠️ | Completo, **falta o link do vídeo** (passo 6) |
 | Collection das APIs | ✅ | Insomnia atualizado (`docs/insomnia/oficina-insomnia.json`) + OpenAPI em `/openapi` |
 
@@ -26,7 +27,8 @@ Situação em 27/11/2026, branch `feat/fase-2-tech-challenge`.
 ### Passo 1: revisar e enviar a branch
 
 - [ ] Revisar o diff da branch `feat/fase-2-tech-challenge` com o grupo.
-- [ ] Fazer push e abrir o PR para `main`.
+- [x] Fazer push e abrir o PR para `main`.
+- [ ] Preencher o título e a descrição do PR nº 11.
 
 ### Passo 2: validar a pipeline no GitHub (primeira execução real)
 
@@ -90,6 +92,7 @@ Roteiro sugerido (o enunciado exige deploy, CI/CD, consumo das APIs e escalabili
 - **`k8s/secret.yaml` versionado com valores fictícios**, como o `docker-compose.yml` da Fase 1, para a avaliação funcionar sem configuração. A pipeline gera valores aleatórios. Em produção, o Secret deve ser criado fora do Git.
 - **E-mail via Mailpit** nos ambientes de demonstração. Para enviar e-mails reais, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` e `MAIL_FROM` (ConfigMap + Secret).
 - **Webhook com token compartilhado** (`X-Webhook-Token`), comparado em tempo constante. Uma evolução seria assinatura HMAC do corpo.
+- **Excluir não apaga.** `DELETE` de cliente ou veículo esconde o registro e suas OS, que continuam no banco. Os dados pessoais também continuam; a eliminação prevista na LGPD exigiria anonimização ([política](../ddd/exclusoes.md)).
 - **A listagem esconde OS finalizadas e entregues sem apagá-las.** Elas continuam acessíveis por `GET /work-orders/{id}` e pelo filtro explícito `?status=FINISHED|DELIVERED`.
 
 ## 4. Melhorias opcionais (fora do escopo obrigatório)

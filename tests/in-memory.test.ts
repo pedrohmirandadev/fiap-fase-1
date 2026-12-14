@@ -25,7 +25,7 @@ import { ProposeAdditionalRepair } from '../src/application/use-cases/work-order
 import { TrackWorkOrder } from '../src/application/use-cases/work-order/track-work-order';
 import { GetWorkOrder } from '../src/application/use-cases/work-order/get-work-order';
 import { GetAverageExecutionTime } from '../src/application/use-cases/work-order/get-average-execution-time';
-import { registerCascadeDeletionTests } from './support/cascade-deletion-contract';
+import { registerSoftDeletionTests } from './support/soft-deletion-contract';
 
 describe('adaptadores in-memory', () => {
   it('executa casos de uso de cadastro, alterações explícitas e autenticação sem PostgreSQL', async () => {
@@ -105,7 +105,12 @@ describe('adaptadores in-memory', () => {
   });
 });
 
-registerCascadeDeletionTests('exclusão em cascata em memória', async check => {
+registerSoftDeletionTests('exclusão lógica em memória', async check => {
   const environment = createInMemoryEnvironment();
-  await check({ ...environment, eventCount: async () => environment.store.state.events.length });
+  const ids = (records: Map<number, unknown>) => [...records.keys()].sort((a, b) => a - b);
+  await check({ ...environment, eventCount: async () => environment.store.state.events.length,
+    deletedRecords: async () => {
+      const { deleted } = environment.store.state;
+      return { customers: ids(deleted.customers), vehicles: ids(deleted.vehicles), workOrders: ids(deleted.workOrders) };
+    } });
 });

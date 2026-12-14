@@ -10,7 +10,6 @@ sonar-reports
 infra/.terraform
 infra/*.tfstate*
 infra/terraform.tfvars
-k8s
 **/__pycache__
 **/.DS_Store
 docs/*

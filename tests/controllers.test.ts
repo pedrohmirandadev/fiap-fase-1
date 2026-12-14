@@ -34,7 +34,7 @@ describe('Controllers HTTP com aplicação real e persistência em memória', ()
     for (const token of [expired, noSubject]) expect((await h.request('GET', '/api/v1/customers', undefined, token)).status).toBe(401);
   });
 
-  it('clientes e veículos: CRUD, apresentação, relacionamento, validação e cascata', async () => {
+  it('clientes e veículos: CRUD, apresentação, relacionamento, validação e exclusão', async () => {
     const h = await createHttpEnvironment(), j = h.json;
     const customer = await j('POST', '/customers', { name: 'Cliente HTTP', document: '529.982.247-25' }, 201);
     expect(customer).toMatchObject({ name: 'Cliente HTTP', document: '52998224725', email: null, phone: null });

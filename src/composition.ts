@@ -38,8 +38,8 @@ import { AuthenticateAdmin } from './application/use-cases/authenticate-admin';
 
 export function createUseCases(context: RepositoryContext, unitOfWork: UnitOfWork, workOrderQueries: WorkOrderQueries) {
   return {
-    customers: { create: new CreateCustomer(context.customers), get: new GetCustomer(context.customers), list: new ListCustomers(context.customers), update: new UpdateCustomer(context.customers), delete: new DeleteCustomer(context.customers) },
-    vehicles: { create: new CreateVehicle(context.vehicles, context.customers), get: new GetVehicle(context.vehicles), list: new ListVehicles(context.vehicles), update: new UpdateVehicle(context.vehicles), delete: new DeleteVehicle(context.vehicles) },
+    customers: { create: new CreateCustomer(context.customers), get: new GetCustomer(context.customers), list: new ListCustomers(context.customers), update: new UpdateCustomer(context.customers), delete: new DeleteCustomer(unitOfWork) },
+    vehicles: { create: new CreateVehicle(context.vehicles, context.customers), get: new GetVehicle(context.vehicles), list: new ListVehicles(context.vehicles), update: new UpdateVehicle(context.vehicles), delete: new DeleteVehicle(unitOfWork) },
     services: { create: new CreateService(context.services), get: new GetService(context.services), list: new ListServices(context.services), update: new UpdateService(context.services), deactivate: new DeactivateService(context.services) },
     parts: { create: new CreatePart(context.parts), get: new GetPart(context.parts), list: new ListParts(context.parts), update: new UpdatePart(context.parts), deactivate: new DeactivatePart(context.parts), adjustStock: new AdjustStock(unitOfWork), movements: new ListPartMovements(context.parts) },
     workshops: { create: new CreateWorkshop(context.workshops), get: new GetWorkshop(context.workshops) },

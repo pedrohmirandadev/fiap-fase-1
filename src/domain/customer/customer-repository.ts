@@ -4,6 +4,6 @@ export interface CustomerRepository {
   findByDocument(document: string): Promise<Customer | undefined>;
   findAll(limit: number, offset: number): Promise<Customer[]>;
   save(customer: Customer): Promise<Customer>;
-  /** Remove o cliente, seus veículos e OS com os respectivos filhos; preserva estoque e eventos. */
+  /** Exclusão lógica do cliente, de seus veículos e de suas OS: deixam de ser lidos, mas continuam gravados. */
   delete(id: number): Promise<boolean>;
 }

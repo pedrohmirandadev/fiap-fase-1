@@ -10,7 +10,7 @@ Com o aumento da demanda e a expansão para novas unidades, a Fase 2 evolui o MV
 | --- | --- |
 | Reduzir riscos operacionais com infraestrutura escalável | API stateless em Kubernetes com 2 a 6 réplicas, probes de saúde, rolling update sem indisponibilidade e encerramento gracioso |
 | Automatizar provisionamento e deploy | Terraform cria o cluster Kubernetes, o metrics-server e o PostgreSQL; a pipeline do GitHub Actions faz build, testes, imagem, provisionamento, migração, deploy e smoke test |
-| Melhorar qualidade e organização do código | Clean Architecture/DDD, Clean Code, 230 testes automatizados com cobertura mínima de 90% por arquivo e Quality Gate do SonarQube |
+| Melhorar qualidade e organização do código | Clean Architecture/DDD, Clean Code, 260 testes automatizados com cobertura mínima de 90% por arquivo e Quality Gate do SonarQube |
 | Suportar picos de OS com escalabilidade dinâmica | HorizontalPodAutoscaler por CPU e memória, índice para a fila de OS e teste de carga com k6 |
 
 ### Requisitos da fase e onde estão
@@ -22,6 +22,7 @@ Com o aumento da demanda e a expansão para novas unidades, a Fase 2 evolui o MV
 | Aprovação de orçamento por notificação externa | `POST /api/v1/webhooks/quote-decisions`, autenticado pelo header `X-Webhook-Token` (token em Secret) |
 | Listagem ordenada e sem OS encerradas | `GET /api/v1/work-orders`: Em execução > Aguardando aprovação > Diagnóstico > Recebida, mais antigas primeiro; Finalizadas e Entregues saem da fila sem exclusão física (continuam acessíveis por ID ou por `?status=`) |
 | Atualização de status por e-mail | Cada mudança de status confirmada envia e-mail ao cliente via SMTP (Mailpit no ambiente local) |
+| Exclusão lógica | `DELETE` de cliente ou veículo marca `deleted_at` também nas OS relacionadas; nada é apagado do banco e o CPF ou a placa podem ser cadastrados novamente ([política](docs/ddd/exclusoes.md)) |
 | Clean Code, Clean Architecture e testes | Camadas `domain`, `application`, `infrastructure` e `presentation`; casos de uso com portas; testes unitários, de contrato e de integração com PostgreSQL |
 | Docker | [`Dockerfile`](Dockerfile) multiestágio e não root; [`docker-compose.yml`](docker-compose.yml) com API, migração, PostgreSQL e Mailpit |
 | Kubernetes | [`k8s/`](k8s): Deployment, Service, ConfigMap, Secret, HPA, Job de migração e Mailpit |
@@ -277,7 +278,7 @@ docs/                          DDD, Event Storming, testes, segurança, coleçã
 
 ## Documentação de domínio (Fase 1)
 
-Com a API em execução, o Event Storming fica em `/event-storming/` (também em `docs/ddd/event-storming/index.html`). Consulte a [documentação DDD](docs/ddd/README.md), o [modelo tático](docs/ddd/modelo-tatico.md), as [decisões](docs/ddd/decisoes.md), a [política de exclusões em cascata](docs/ddd/exclusoes.md) e o [quadro no Miro](https://miro.com/app/board/uXjVEXyyV68=/?share_link_id=376913126076). A apresentação da entrega da Fase 1 está no [YouTube](https://www.youtube.com/watch?v=16zfOA1YGyU).
+Com a API em execução, o Event Storming fica em `/event-storming/` (também em `docs/ddd/event-storming/index.html`). Consulte a [documentação DDD](docs/ddd/README.md), o [modelo tático](docs/ddd/modelo-tatico.md), as [decisões](docs/ddd/decisoes.md), a [política de exclusões](docs/ddd/exclusoes.md) e o [quadro no Miro](https://miro.com/app/board/uXjVEXyyV68=/?share_link_id=376913126076). A apresentação da entrega da Fase 1 está no [YouTube](https://www.youtube.com/watch?v=16zfOA1YGyU).
 
 ## Vídeo de demonstração
 
@@ -291,4 +292,5 @@ O vídeo demonstra o deploy da aplicação, a execução do CI/CD, o consumo das
 - O cluster é local (kind); o mesmo conjunto de manifestos pode ser aplicado em um cluster gerenciado, trocando o Terraform do cluster e usando um registry (a pipeline já publica no GHCR).
 - O PostgreSQL roda com uma réplica no cluster; alta disponibilidade do banco exigiria um serviço gerenciado ou um operador.
 - Os e-mails são enviados depois do commit, de forma síncrona e sem fila de reenvio; uma falha de SMTP é registrada no log sem afetar a OS.
+- Registros excluídos logicamente continuam no banco, inclusive dados pessoais; não há rota para restaurá-los nem rotina de anonimização.
 - A recusa do orçamento é registrada, mas a OS continua em "Aguardando aprovação" até uma nova decisão, pois o desafio não define um estado de recusa.

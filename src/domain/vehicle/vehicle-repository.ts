@@ -4,6 +4,6 @@ export interface VehicleRepository {
   findByPlate(plate: string): Promise<Vehicle | undefined>;
   findAll(): Promise<Vehicle[]>;
   save(vehicle: Vehicle): Promise<Vehicle>;
-  /** Remove o veículo e suas OS com os respectivos filhos; preserva cliente, estoque e eventos. */
+  /** Exclusão lógica do veículo e de suas OS: deixam de ser lidos, mas continuam gravados. */
   delete(id: number): Promise<boolean>;
 }

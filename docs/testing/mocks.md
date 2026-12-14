@@ -65,7 +65,7 @@ const updated = await new ReceiveStock(unitOfWork).execute({
 // updated.stockQuantity === 15; chamadas podem ser verificadas nos mocks.
 ```
 
-Use esse mock para conferir a orquestração do caso de uso. Para testar persistência, cascata ou rollback com estado real, use `createInMemoryEnvironment()` ou os testes PostgreSQL isolados.
+Use esse mock para conferir a orquestração do caso de uso. Para testar persistência, exclusão lógica ou rollback com estado real, use `createInMemoryEnvironment()` ou os testes PostgreSQL isolados.
 
 ## Fábricas
 

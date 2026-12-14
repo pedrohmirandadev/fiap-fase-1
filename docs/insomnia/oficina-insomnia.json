@@ -900,7 +900,7 @@
       "_id": "req_customer_delete_selected",
       "_type": "request",
       "parentId": "grp_customers",
-      "name": "Excluir cliente, veículos e OS em cascata (registro descartável)",
+      "name": "Excluir cliente, veículos e OS (exclusão lógica)",
       "method": "DELETE",
       "url": "{{ _.base_url }}/api/v1/customers/{{ _.customer_id }}",
       "headers": [
@@ -909,13 +909,13 @@
           "value": "Bearer {{ _.jwt }}"
         }
       ],
-      "description": "Exclusão física do cliente e de seus veículos e OS, incluindo itens, decisões e histórico das ordens. Mantém catálogo, saldo, movimentos de estoque sem o vínculo à OS e eventos de auditoria."
+      "description": "Exclusão lógica do cliente, de seus veículos e de suas OS: deixam de aparecer na API (404), mas continuam gravados no banco. O CPF/CNPJ e as placas podem ser cadastrados novamente."
     },
     {
       "_id": "req_vehicle_delete_selected",
       "_type": "request",
       "parentId": "grp_customers",
-      "name": "Excluir veículo e OS em cascata (registro descartável)",
+      "name": "Excluir veículo e OS (exclusão lógica)",
       "method": "DELETE",
       "url": "{{ _.base_url }}/api/v1/vehicles/{{ _.vehicle_id }}",
       "headers": [
@@ -924,7 +924,7 @@
           "value": "Bearer {{ _.jwt }}"
         }
       ],
-      "description": "Exclusão física do veículo e de suas OS, incluindo itens, decisões e histórico das ordens. Mantém cliente, catálogo, saldo, movimentos de estoque sem o vínculo à OS e eventos de auditoria."
+      "description": "Exclusão lógica do veículo e de suas OS: deixam de aparecer na API (404), mas continuam gravados no banco. O cliente é mantido e a placa pode ser cadastrada novamente."
     },
     {
       "_id": "req_health_live",

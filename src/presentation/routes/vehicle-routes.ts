@@ -17,5 +17,5 @@ export const createVehicleRoutes = (useCases: UseCases) => new Elysia()
   })
   .delete('/vehicles/:id', ({ params }) => useCases.vehicles.delete.execute(params.id), {
     params: idParams,
-    detail: { summary: 'Exclui veículo e suas OS em cascata', description: 'Remove também itens, decisões e histórico das OS. Preserva cliente, catálogo, saldo, movimentos de estoque (sem vínculo à OS removida) e eventos de auditoria.' }
+    detail: { summary: 'Exclui logicamente o veículo e suas OS', description: 'Os registros deixam de aparecer na API, mas continuam gravados no banco. O cliente é mantido e a placa pode ser cadastrada novamente.' }
   });
